@@ -4,8 +4,9 @@ import networkx as nx
 import numpy as np
 import pytest
 from scipy import sparse
+from scipy.integrate import solve_ivp
+from scipy.optimize import brentq
 
-from _reference import bisect, rk4
 from unde.core import Capability, spawn
 from unde.engines.e1_discrete import sample_counts
 from unde.models import SIR, SIS
@@ -28,8 +29,14 @@ def mean_prevalence(model, N, compartment, grid, i0, R, seed, **run):
 BT, MU = 2.0, 1.0  # beta*(N-1) and recovery rate: mean-field i* = 1 - MU/BT = 0.5
 
 
+def ode(f, y0, grid):
+    sol = solve_ivp(f, (grid[0], grid[-1]), y0, t_eval=grid, method="DOP853", rtol=1e-11, atol=1e-13)
+    assert sol.success
+    return sol.y.T
+
+
 def sis_ode(grid, i0):
-    return rk4(lambda t, y: np.array([BT * y[0] * (1 - y[0]) - MU * y[0]]), [i0], grid)[:, 0]
+    return ode(lambda t, y: [BT * y[0] * (1 - y[0]) - MU * y[0]], [i0], grid)[:, 0]
 
 
 @pytest.mark.slow
@@ -75,8 +82,7 @@ B_R0, GAMMA = 2.0, 1.0
 
 
 def sir_ode(grid, i0):
-    f = lambda t, y: np.array([-B_R0 * y[0] * y[1], B_R0 * y[0] * y[1] - GAMMA * y[1]])
-    return rk4(f, [1 - i0, i0], grid)
+    return ode(lambda t, y: [-B_R0 * y[0] * y[1], B_R0 * y[0] * y[1] - GAMMA * y[1]], [1 - i0, i0], grid)
 
 
 @pytest.mark.slow
@@ -103,9 +109,9 @@ def test_sir_final_size_matches_final_size_equation():
         assert res["I"][-1] == 0
         finals.append(res["R"][-1] / N)
     finals = np.array(finals)
-    # independent solution of the final-size equation by bisection
+    # independent numerical solution of the final-size equation
     s0 = 1 - i0
-    s_inf = bisect(lambda s: s - s0 * np.exp(-B_R0 * (1 - s)), 1e-9, 1 / B_R0)
+    s_inf = brentq(lambda s: s - s0 * np.exp(-B_R0 * (1 - s)), 1e-9, 1 / B_R0, xtol=1e-15)
     assert m.analytic("final_size", i0=i0) == pytest.approx(1 - s_inf, abs=1e-12)
     assert m.analytic("R0") == pytest.approx(B_R0)
     se = finals.std(ddof=1) / np.sqrt(R)

@@ -3,9 +3,7 @@
 import networkx as nx
 import numpy as np
 import pytest
-from scipy import linalg, sparse
-
-from _reference import expon_cdf, ks_pvalue
+from scipy import linalg, sparse, stats
 
 from unde.engines import e1_discrete as E1
 from unde.engines import e2_monotone as E2
@@ -53,7 +51,7 @@ def test_gillespie_induced_waiting_time_and_competition():
         waits.append(run.times[-1])
         induced += run.final_state[1] == 1
     # waiting time ~ Exp(beta*w + gamma)
-    assert ks_pvalue(waits, expon_cdf(beta * w + gamma)) > 1e-3
+    assert stats.kstest(waits, "expon", args=(0, 1 / (beta * w + gamma))).pvalue > 1e-3
     p = beta * w / (beta * w + gamma)
     assert abs(induced / R - p) < 4 * np.sqrt(p * (1 - p) / R)
 
@@ -72,7 +70,7 @@ def test_gillespie_normalized_rates():
     rule = E1.TransitionRule(2, (E1.Induced(0, 1, 1, 2.0),), normalize=True)
     rng = np.random.default_rng(4)
     waits = [E1.gillespie(sub, rule, np.array([1, 0, 0]), rng=rng).times[-1] for _ in range(3000)]
-    assert ks_pvalue(waits, expon_cdf(1.0)) > 1e-3
+    assert stats.kstest(waits, "expon", args=(0, 1.0)).pvalue > 1e-3
 
 
 def test_gillespie_reproducible_and_t_eval():
