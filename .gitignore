@@ -6,3 +6,6 @@ dist/
 .pytest_cache/
 .venv/
 ~$*.xlsx
+
+# Spec workbook: kept local, not committed (point UNDE_REGISTRY_PATH at it if moved)
+/Propagation model registry.xlsx
