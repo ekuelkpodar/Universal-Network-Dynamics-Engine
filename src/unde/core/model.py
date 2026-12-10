@@ -74,9 +74,16 @@ class Model(ABC):
     capabilities: ClassVar[frozenset[Capability]] = frozenset()
     #: Substrate kinds this implementation accepts. Must be a subset of the
     #: kinds the workbook lists for the model (checked by @implements).
+    #: Empty for population-level models (all substrate columns "No" in the
+    #: workbook), which take no substrate.
     substrate_kinds: ClassVar[frozenset[str]] = frozenset({"static"})
 
-    def __init__(self, substrate: Substrate):
+    def __init__(self, substrate: Substrate | None = None):
+        if not self.substrate_kinds:
+            if substrate is not None:
+                raise TypeError(f"{type(self).__name__} is population-level and takes no substrate")
+            self.substrate = None
+            return
         if not isinstance(substrate, Substrate):
             raise TypeError(f"substrate must be a Substrate, got {type(substrate).__name__}")
         if substrate.kind not in self.substrate_kinds:
@@ -88,15 +95,20 @@ class Model(ABC):
 
     @property
     def n(self) -> int:
+        """Number of nodes (or streams, for population-level models that override this)."""
+        if self.substrate is None:
+            raise AttributeError(f"{type(self).__name__} has no substrate")
         return self.substrate.n_nodes
 
     # ------------------------------------------------------------------ required core
     @abstractmethod
-    def initial_state(self, **spec) -> np.ndarray:
-        """Build an initial state vector. Stochastic initialisations take ``rng=``."""
+    def initial_state(self, **spec) -> Any:
+        """Build an initial state: a node-state array, or an
+        :class:`~unde.core.events.EventHistory` for point-process models.
+        Stochastic initialisations take ``rng=``."""
 
     @abstractmethod
-    def simulate(self, state0: np.ndarray, **run) -> Result:
+    def simulate(self, state0: Any, **run) -> Result:
         """Run the dynamic from ``state0``. Stochastic models require ``rng=``."""
 
     # ------------------------------------------------------------------ optional
@@ -115,4 +127,5 @@ class Model(ABC):
 
     def __repr__(self) -> str:
         mid = getattr(self, "model_id", "?")
-        return f"<{type(self).__name__} {mid} on {self.substrate!r}>"
+        where = "population-level" if self.substrate is None else f"on {self.substrate!r}"
+        return f"<{type(self).__name__} {mid} {where}>"
