@@ -138,3 +138,12 @@ def test_model_rejects_wrong_substrate_kind(registry):
     Toy = implements("PM-031", engine="E3", registry=registry)(type("T", (_Toy,), {}))
     with pytest.raises(TypeError, match="temporal"):
         Toy(Fake(np.zeros((2, 2)), directed=False))
+
+
+def test_global_registry_rejects_second_implementation():
+    from unde.core import implementation
+    assert implementation("PM-003").__name__ == "SIR"
+    with pytest.raises(ModelBindingError, match="already implemented"):
+        implements("PM-003", engine="E1")(type("OtherSIR", (_Toy,), {}))
+    with pytest.raises(KeyError, match="no implementation"):
+        implementation("PM-004")

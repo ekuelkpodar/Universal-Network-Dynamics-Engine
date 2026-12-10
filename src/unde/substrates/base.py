@@ -62,5 +62,8 @@ class Substrate(ABC):
         AT = self.adjacency_transpose(t)
         return np.asarray(AT.sum(axis=1)).ravel() if weighted else np.diff(AT.indptr)
 
+    def has_negative_weights(self, t: float | None = None) -> bool:
+        return bool((self.adjacency(t).data < 0).any())
+
     def __len__(self) -> int:
         return self.n_nodes

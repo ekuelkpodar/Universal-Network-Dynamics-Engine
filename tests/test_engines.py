@@ -274,3 +274,14 @@ def test_stationary_distribution_and_spectral_radius():
 def test_stepped_dt_must_agree_with_rule():
     with pytest.raises(ValueError, match="disagrees"):
         E1.synchronous(empty_graph(2), DECAY.discretize(0.1), np.array([1, 1]), rng=0, n_steps=1, dt=1.0)
+
+
+def test_stationary_distribution_detects_two_closed_classes():
+    # two disjoint 2-cycles with laziness: rank-deficient by 2, spsolve alone would not notice
+    P = np.array([[0.5, 0.5, 0, 0], [0.5, 0.5, 0, 0], [0, 0, 0.5, 0.5], [0, 0, 0.5, 0.5]])
+    assert E3.closed_class_count(P) == 2
+    with pytest.raises(np.linalg.LinAlgError, match="2 closed classes"):
+        E3.stationary_distribution(P)
+    # a transient state feeding one closed class is fine
+    Q = np.array([[0.2, 0.8, 0], [0, 0.5, 0.5], [0, 0.5, 0.5]])
+    np.testing.assert_allclose(E3.stationary_distribution(Q), [0, 0.5, 0.5], atol=1e-12)

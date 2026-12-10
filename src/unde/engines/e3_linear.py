@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy import sparse
+from scipy.sparse import csgraph
 from scipy.sparse import linalg as spla
 
 
@@ -107,14 +108,18 @@ def stationary_distribution(P) -> np.ndarray:
     """``pi`` with ``pi P = pi``, ``sum(pi) = 1`` for a row-stochastic ``P``.
 
     Solves ``(I - P.T) pi = 0`` with one equation replaced by the
-    normalisation. Unique only if ``P`` has a single closed class; raises
-    ``LinAlgError`` if the system is singular.
+    normalisation. ``pi`` is unique exactly when ``P`` has a single closed
+    communicating class; this is checked structurally (strongly connected
+    components) and ``LinAlgError`` is raised otherwise.
     """
     P = _csr(P)
     n = P.shape[0]
     rs = np.asarray(P.sum(axis=1)).ravel()
     if not np.allclose(rs, 1.0, atol=1e-10) or (P.data < 0).any():
         raise ValueError("P must be row-stochastic (non-negative, rows summing to 1)")
+    n_closed = closed_class_count(P)
+    if n_closed != 1:
+        raise np.linalg.LinAlgError(f"stationary distribution is not unique ({n_closed} closed classes)")
     K = sparse.lil_array(sparse.identity(n) - P.T)
     K[0, :] = np.ones(n)
     rhs = np.zeros(n)
@@ -127,6 +132,18 @@ def stationary_distribution(P) -> np.ndarray:
     if not np.all(np.isfinite(pi)) or not np.allclose((P.T @ pi), pi, atol=1e-9):
         raise np.linalg.LinAlgError("stationary distribution is not unique")
     return np.asarray(pi)
+
+
+def closed_class_count(M) -> int:
+    """Number of closed strongly connected classes of the directed graph of ``M != 0``."""
+    M = _csr(M)
+    M.eliminate_zeros()
+    k, labels = csgraph.connected_components(M, directed=True, connection="strong")
+    coo = M.tocoo()
+    leaves = labels[coo.row] != labels[coo.col]
+    has_exit = np.zeros(k, dtype=bool)
+    has_exit[labels[coo.row[leaves]]] = True
+    return int((~has_exit).sum())
 
 
 def spectral_radius(M) -> float:

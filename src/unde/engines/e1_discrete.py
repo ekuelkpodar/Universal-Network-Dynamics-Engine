@@ -272,7 +272,7 @@ def gillespie(
         # CSR column indices within a row are unique, so fancy-index updates are safe
         C[nb, a] -= w
         C[nb, b] += w
-        touched = np.union1d(nb, [i])
+        touched = np.append(nb, i)  # duplicates (self-loop) just write the same rate twice
         r[touched] = rule.hazards(touched, x, C, inv_s).sum(axis=1)
         counts[a] -= 1
         counts[b] += 1

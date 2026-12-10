@@ -105,10 +105,6 @@ class StaticGraph(Substrate):
     def adjacency_transpose(self, t: float | None = None) -> sparse.csr_array:
         return self._AT
 
-    @property
-    def has_negative_weights(self) -> bool:
-        return bool((self._A.data < 0).any())
-
     def to_networkx(self) -> nx.DiGraph | nx.Graph:
         G = nx.from_scipy_sparse_array(self._A, create_using=nx.DiGraph if self._directed else nx.Graph)
         return nx.relabel_nodes(G, dict(enumerate(self.nodes)))

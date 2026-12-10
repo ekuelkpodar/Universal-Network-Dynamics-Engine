@@ -54,16 +54,16 @@ def implements(model_id: str, *, engine: str, registry: Registry | None = None) 
             raise ModelBindingError(
                 f"{where}: accepts substrate kinds {sorted(extra)} that the workbook does not list for {model_id}"
             )
-        prev = _IMPLEMENTATIONS.get(model_id)
-        if prev is not None and (prev.__module__, prev.__qualname__) != (cls.__module__, cls.__qualname__):
-            raise ModelBindingError(
-                f"{where}: {model_id} is already implemented by {prev.__module__}.{prev.__qualname__}"
-            )
+        if registry is None:  # an explicit registry (tests, tools) binds without registering globally
+            prev = _IMPLEMENTATIONS.get(model_id)
+            if prev is not None and (prev.__module__, prev.__qualname__) != (cls.__module__, cls.__qualname__):
+                raise ModelBindingError(
+                    f"{where}: {model_id} is already implemented by {prev.__module__}.{prev.__qualname__}"
+                )
+            _IMPLEMENTATIONS[model_id] = cls
         cls.record = rec
         cls.model_id = model_id
         cls.engine = engine
-        if registry is None:  # custom registries (tests) do not register globally
-            _IMPLEMENTATIONS[model_id] = cls
         return cls
 
     return deco
