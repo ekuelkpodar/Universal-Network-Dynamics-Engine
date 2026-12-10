@@ -3,7 +3,7 @@
 Each test first asserts that the relation it checks is listed in the
 workbook, so the tests stay tied to the spec. References for models that are
 not implemented yet (PM-074 bond percolation, PM-018 triggering model, PM-027
-random walk) are computed here independently: by exact enumeration, networkx
+random walk, PM-084 branching) are computed here independently: by exact enumeration, networkx
 reachability, or direct Monte Carlo.
 """
 
@@ -12,11 +12,16 @@ import itertools
 import networkx as nx
 import numpy as np
 import pytest
+from scipy import sparse as _sp
+from scipy import stats as _stats
+from scipy.integrate import solve_ivp
 
 from unde.core import spawn
+from unde.core.events import EventHistory
+from unde.core.kernels import ExponentialKernel, PowerLawKernel
 from unde.models import (
-    DeGroot, IndependentCascade, LaplacianDiffusion, LinearThreshold,
-    RandomWalkWithRestart, WattsCascade,
+    SIR, DeGroot, Hawkes, HawkesN, IndependentCascade, LaplacianDiffusion,
+    LinearThreshold, RandomWalkWithRestart, WattsCascade,
 )
 from unde.substrates import StaticGraph
 
@@ -190,3 +195,134 @@ def test_laplacian_diffusion_is_continuous_time_walk_distribution(registry):
     freq = ends / R
     se = np.sqrt(x_t * (1 - x_t) / R)
     assert np.all(np.abs(freq - x_t) <= 4.5 * se), (freq, x_t)
+
+
+# =========================================================================== E5
+
+
+def hawkes_oakes_cluster_counts(mu, K, kernel, T, rng):
+    """Independent reference: the Hawkes-Oakes (1974) cluster representation.
+    Immigrants arrive as Poisson(mu_i) on each stream; every event on stream j
+    has Poisson(K[i, j]) children on stream i, each after a delay drawn from
+    the kernel. Returns event counts in [0, T] per stream."""
+    n = len(mu)
+    counts = np.zeros(n, dtype=int)
+    gen_t, gen_s = [], []
+    for i in range(n):
+        m = rng.poisson(mu[i] * T)
+        gen_t.append(rng.uniform(0, T, m))
+        gen_s.append(np.full(m, i))
+    t, s = np.concatenate(gen_t), np.concatenate(gen_s)
+    while t.size:
+        counts += np.bincount(s, minlength=n)
+        nt, ns = [], []
+        for i in range(n):
+            k = rng.poisson(K[i, s])               # children on stream i of each parent
+            parents = np.repeat(t, k)
+            child = parents + kernel.sample(rng, parents.size)
+            keep = child <= T
+            nt.append(child[keep])
+            ns.append(np.full(keep.sum(), i))
+        t, s = np.concatenate(nt), np.concatenate(ns)
+    return counts
+
+
+@pytest.mark.parametrize("case", ["univariate-powerlaw", "network-exponential"])
+def test_hawkes_thinning_matches_cluster_representation(registry, case):
+    """PM-094 'equivalent to' PM-084: the Hawkes process is a branching process
+    with immigration. Event-count distributions from Ogata thinning and from
+    the cluster construction must agree."""
+    assert_relation(registry, "PM-094", "equivalent to", "PM-084")
+    if case == "univariate-powerlaw":
+        h = Hawkes.univariate(mu=0.7, alpha=0.55, kernel=PowerLawKernel(c=0.3, p=2.2))
+    else:
+        G = nx.gnp_random_graph(4, 0.6, seed=2, directed=True)
+        G.add_edges_from((v, v) for v in range(4))
+        h = Hawkes(StaticGraph.from_networkx(G, nodelist=range(4)), mu=[0.3, 0.1, 0.5, 0.2],
+                   alpha=0.2, kernel=ExponentialKernel(1.2))
+    T, R = 30.0, 2000
+    K = h.K.toarray()
+    thin = np.array([h.simulate(h.initial_state(), T=T, rng=g).final_state for g in spawn(30, R)])
+    clus = np.array([hawkes_oakes_cluster_counts(h.mu, K, h.kernel, T, g) for g in spawn(31, R)])
+    for i in range(h.n):
+        se = np.sqrt(thin[:, i].var(ddof=1) / R + clus[:, i].var(ddof=1) / R)
+        assert abs(thin[:, i].mean() - clus[:, i].mean()) < 4 * se
+        assert _stats.ks_2samp(thin[:, i], clus[:, i]).pvalue > 1e-3
+
+
+def test_hawkesn_likelihood_tends_to_hawkes_as_population_grows(registry):
+    """PM-146 'reduces to' PM-094 (infinite-population limit), pathwise: on the
+    same events the HawkesN log-likelihood approaches the Hawkes one at rate 1/N."""
+    assert_relation(registry, "PM-146", "reduces to", "PM-094")
+    k = ExponentialKernel(1.0)
+    h = Hawkes.univariate(mu=0.4, alpha=0.5, kernel=k)
+    ev = h.simulate(h.initial_state(), T=200.0, rng=40).meta["events"]
+    ll = h.log_likelihood(ev, 200.0)
+    gaps = [abs(HawkesN(N=N, kappa=0.5, kernel=k, mu=0.4).log_likelihood(ev, 200.0) - ll)
+            for N in (10**4, 10**5, 10**6)]
+    assert gaps[0] > gaps[1] > gaps[2]
+    assert 8 < gaps[0] / gaps[1] < 12 and 8 < gaps[1] / gaps[2] < 12
+
+
+def test_hawkesn_cascade_size_tends_to_hawkes(registry):
+    """Total cascade size from one initial event: Hawkes mean 1/(1-kappa); HawkesN
+    agrees for large N and is smaller for a small population."""
+    assert_relation(registry, "PM-146", "reduces to", "PM-094")
+    kappa, R, k = 0.5, 4000, ExponentialKernel(1.0)
+    big = HawkesN(N=10**6, kappa=kappa, kernel=k)
+    sizes = np.array([1 + big.simulate(big.initial_state(n_initial=1), rng=g).final_state[0] for g in spawn(41, R)])
+    var = kappa / (1 - kappa) ** 3  # total progeny variance, Poisson offspring
+    assert abs(sizes.mean() - 1 / (1 - kappa)) < 4 * np.sqrt(var / R)
+    small = HawkesN(N=4, kappa=kappa, kernel=k)
+    small_sizes = np.array([1 + small.simulate(small.initial_state(n_initial=1), rng=g).final_state[0]
+                            for g in spawn(42, R)])
+    assert small_sizes.max() <= 4 and small_sizes.mean() < sizes.mean() - 4 * np.sqrt(var / R)
+
+
+def test_hawkesn_intensity_is_sir_rate_averaged_over_recoveries(registry):
+    """PM-146 'linked to' PM-003: for fixed infection times, averaging the SIR
+    infection rate beta S I / N over independent Exp(gamma) recoveries gives
+    the HawkesN intensity with kappa = beta / gamma, theta = gamma."""
+    assert_relation(registry, "PM-146", "linked to", "PM-003")
+    N, beta, gamma = 100, 1.6, 0.8
+    m = HawkesN(N=N, kappa=beta / gamma, kernel=ExponentialKernel(gamma))
+    times = np.array([0.0, 0.0, 0.3, 1.1, 1.4, 2.0])
+    t = 2.7
+    rule = m.rule()
+    rule.reset(EventHistory(times, np.zeros(times.size, dtype=int), 1, t0=times[-1]))
+    hawkes_n = rule.intensities(t)[0]
+    rng = np.random.default_rng(43)
+    R = 200_000
+    alive = (times[None, :] + rng.exponential(1 / gamma, (R, times.size))) > t
+    sir_rate = beta * (N - times.size) * alive.sum(axis=1) / N
+    assert abs(sir_rate.mean() - hawkes_n) < 4 * sir_rate.std() / np.sqrt(R)
+
+
+@pytest.mark.slow
+def test_hawkesn_matches_stochastic_sir_at_large_population(registry):
+    """HawkesN and SIR share their mean-field equations: at N = 2000 the
+    cumulative event fraction follows the SIR ODE, and final sizes agree with
+    each other (PM-003 simulated on the complete graph) and with Kermack-McKendrick."""
+    assert_relation(registry, "PM-146", "linked to", "PM-003")
+    N, R0, gamma, i0, R = 2000, 2.0, 1.0, 0.05, 40
+    m = HawkesN(N=N, kappa=R0, kernel=ExponentialKernel(gamma))
+    grid = np.linspace(0, 15, 31)
+    finals, paths = [], []
+    for g in spawn(44, R):
+        res = m.simulate(m.initial_state(n_initial=int(i0 * N)), rng=g)
+        cum = res.trajectory["cumulative"]
+        pos = np.searchsorted(res.times, grid, side="right") - 1
+        paths.append(np.where(pos >= 0, cum[np.maximum(pos, 0)], i0 * N) / N)
+        finals.append((i0 * N + res.final_state[0]) / N)
+    finals = np.array(finals)
+    sol = solve_ivp(lambda t, y: [-R0 * gamma * y[0] * y[1], R0 * gamma * y[0] * y[1] - gamma * y[1]],
+                    (0, 15), [1 - i0, i0], t_eval=grid, rtol=1e-11, atol=1e-13)
+    assert np.abs(np.mean(paths, axis=0) - (1 - sol.y[0])).max() < 0.02
+    km = m.analytic("final_size", i0=i0)
+    assert abs(finals.mean() - km) < 4 * finals.std(ddof=1) / np.sqrt(R)
+    # PM-003 on K_N with infection rate (R0 gamma / N) S I: the same homogeneous SIR
+    sir = SIR(StaticGraph(_sp.csr_array(np.ones((N, N)) - np.eye(N)), directed=False), beta=R0 * gamma / N, gamma=gamma)
+    sir_finals = np.array([sir.simulate(sir.initial_state(fraction=i0, rng=g), rng=g)["R"][-1] / N
+                           for g in spawn(45, R)])
+    se = np.sqrt(finals.var(ddof=1) / R + sir_finals.var(ddof=1) / R)
+    assert abs(finals.mean() - sir_finals.mean()) < 4 * se

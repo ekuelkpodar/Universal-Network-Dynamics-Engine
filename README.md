@@ -43,11 +43,11 @@ Passing `None` raises an error, so every run can be reproduced.
 |---|---|
 | `unde.registry` | Workbook loader: one frozen `ModelRecord` dataclass per row. Provides `get`, `filter(engine=, family=, wave=, status=, substrate=)`, and the Relations tab as `relations_graph()` (a `networkx.MultiDiGraph`). Every malformed row is reported in a single `RegistryError`. |
 | `unde.substrates` | `Substrate` interface (each accessor takes an optional time `t`) and `StaticGraph`, a weighted directed graph stored as scipy CSR with `A[i, j]` = weight of `i -> j`. `operators` builds Laplacians and row-normalised matrices. |
-| `unde.core` | `Model` base: `initial_state` and `simulate` are required; `fit`, `intervene` and `analytic` are optional and declared through `capabilities`. `@implements("PM-xxx", engine="Ex")` checks the ID, engine, capabilities and substrate kinds against the workbook at import. `as_generator`/`spawn` handle RNG. |
-| `unde.engines` | `e1_discrete` (Gillespie, synchronous and asynchronous stepping), `e2_monotone` (frontier expansion for edge-trial and threshold rules), `e3_linear` (iterate, solve, `expm_multiply` propagation, stationary distribution). Engines contain no model-specific logic. |
+| `unde.core` | `Model` base: `initial_state` and `simulate` are required; `fit`, `intervene` and `analytic` are optional and declared through `capabilities`. Models with no substrate kinds are population-level and take no substrate. `@implements("PM-xxx", engine="Ex")` checks the ID, engine, capabilities and substrate kinds against the workbook at import. `as_generator`/`spawn` handle RNG. `events.EventHistory` holds marked event times; `kernels` provides normalised memory kernels (exponential, power-law). |
+| `unde.engines` | `e1_discrete` (Gillespie, synchronous and asynchronous stepping), `e2_monotone` (frontier expansion for edge-trial and threshold rules), `e3_linear` (iterate, solve, `expm_multiply` propagation, stationary distribution), `e5_point` (Ogata thinning, log-likelihood, time-rescaling and maximum likelihood for any `IntensityRule`, plus the generic `LinearExcitation` rule). Engines contain no model-specific logic. |
 | `unde.models` | Model implementations. They build the engine's rule or operator and contain no numerical-method code. |
 
-## Implemented models (build wave 1)
+## Implemented models
 
 | ID | Model | Engine | Standard form / source | Capabilities |
 |---|---|---|---|---|
@@ -59,6 +59,13 @@ Passing `None` raises an error, so every run can be reproduced.
 | PM-029 | Random Walk with Restart | E3 | Tong et al. 2006 (10.1109/icdm.2006.70) | analytic: stationary scores |
 | PM-031 | Graph Laplacian diffusion | E3 | Masuda et al. 2017 (10.1016/j.physrep.2017.07.007) | analytic: stationary state |
 | PM-046 | DeGroot | E3 | DeGroot 1974 (10.1080/01621459.1974.10480137) | analytic: influence vector, consensus |
+| PM-094 | Hawkes process | E5 | Hawkes 1971 (10.1093/biomet/58.1.83); one stream per node, `K = alpha A^T` | analytic: branching ratio, stationary rate, exact expected intensity/count (exp. kernel); fit: MLE |
+| PM-146 | HawkesN (SIR-Hawkes) | E5 | Rizoiu et al. 2018 (10.1145/3178876.3186108); population-level | analytic: SIR parameters, final size; fit: MLE |
+
+Kernels are normalised to
+integrate to 1, so `alpha` (or `kappa`) is the branching ratio. Hawkes'
+original `a·exp(-b·u)` kernel corresponds to `alpha = a/b` with
+`ExponentialKernel(b)`.
 
 `unde.core.implemented_ids()` returns this list from code. The workbook's
 Status column has not been edited.
@@ -74,6 +81,11 @@ Each model is tested against a known result, not only for running without error:
 - **Laplacian diffusion:** conserves mass, converges to the uniform state, and matches the spectral solution.
 - **DeGroot:** converges to the left-eigenvector consensus.
 
+- **Hawkes:**
+  - the exact finite-time expected count, the stationary rates `(I-K)^-1 mu`, and the count variance `mu/(1-n)^3` from Hawkes' spectrum
+  - time-rescaling KS tests for both kernels, a likelihood that matches a brute-force O(N²) evaluation, and maximum-likelihood fits that recover the true parameters within 4 standard errors (univariate, power-law and network)
+- **HawkesN:** respects its population bound, passes the time-rescaling test, and its fit recovers κ and θ.
+
 `tests/test_relations.py` adds cross-checks from the Relations tab, each first confirming the relation is listed in the workbook:
 - IC = bond-percolation cluster (coupled exactly, and in distribution by full enumeration)
 - LT = live-edge triggering model (exact enumeration)
@@ -81,11 +93,15 @@ Each model is tested against a known result, not only for running without error:
 - DeGroot step = Euler step of Laplacian diffusion (first-order convergence)
 - RWR with r→0 = random-walk stationary distribution
 - Laplacian diffusion = continuous-time random walk (Monte Carlo)
+- Hawkes thinning = the Hawkes–Oakes branching cluster construction (PM-084)
+- HawkesN → Hawkes as N→∞ (pathwise likelihood at rate 1/N, and cascade sizes)
+- HawkesN = SIR averaged over recoveries, with matching final sizes and mean-field trajectories against PM-003
 
 ## Not built yet (deliberately)
 
-- Engines E4–E13: ODE/maps, point processes, branching, load redistribution, flow optimisation, queueing, structural, fixed-point clearing, agent simulation and network equation solvers.
-- The other 225 registry models, including the other wave-1 models on E1/E2/E3 (SI, SIRS, SEIR, voter, Ising/Glauber, Friedkin–Johnsen, and so on).
+- Engines E4 and E6–E13: ODE/maps, branching, load redistribution, flow optimisation, queueing, structural, fixed-point clearing, agent simulation and network equation solvers.
+- The event-queue half of E5 (scheduled-event simulation for spiking models PM-062/071), and the other E5 models (marked, spatiotemporal, nonlinear Hawkes, ETAS, and so on).
+- The other 223 registry models, including the other wave-1 models on E1/E2/E3 (SI, SIRS, SEIR, voter, Ising/Glauber, Friedkin–Johnsen, and so on).
 - Temporal, multilayer, higher-order and adaptive substrates. The interface allows for them (time-parameterised accessors and per-model `substrate_kinds`), but none is implemented.
-- The `fit` and `intervene` capabilities. The hooks exist but no model declares them yet.
+- The `intervene` capability (no model declares it yet). `fit` exists for PM-094 and PM-146 only.
 - Loading the Aliases, Methods, Problems, Families-detail, Reclassified and Dashboard tabs into the library. They are reference only for now; the Families, Engines and Dropdown options tabs are used for validation.
