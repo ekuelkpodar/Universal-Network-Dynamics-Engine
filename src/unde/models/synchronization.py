@@ -1,6 +1,6 @@
 """Synchronisation models on engine E4 (family J): Kuramoto (PM-058), the
-second-order Kuramoto / swing equation (PM-117) and the coupled map lattice
-(PM-060).
+second-order Kuramoto / swing equation (PM-117), the coupled map lattice
+(PM-060) and noisy active rotators (PM-217).
 
 Coupling convention (all three): ``A[i, j]`` is the weight of arc ``i -> j``,
 so node ``i`` is driven by its in-neighbours ``j`` through ``B = A^T``.
@@ -14,6 +14,7 @@ import numpy as np
 from scipy import integrate as _integrate
 from scipy import optimize as _optimize
 from scipy import sparse
+from scipy import special as _special
 
 from ..core.binding import implements
 from ..core.model import Capability, Model, Result
@@ -367,4 +368,107 @@ class CoupledMapLattice(Model):
             with np.errstate(divide="ignore"):
                 ex = local_exponent + np.log(np.abs(1 - self.epsilon * (1 - nu)))
             return np.sort(ex.real)
+        raise ValueError(f"unknown analytic quantity {quantity!r}")
+
+
+# =========================================================================== active rotators
+@implements("PM-217", engine="E4")
+class ActiveRotators(Model):
+    """Noisy active rotators.
+
+    Standard form (Shinomoto & Kuramoto, "Phase transitions in active rotator
+    systems", Prog. Theor. Phys. 75, 1105 (1986),
+    https://doi.org/10.1143/ptp.75.1105), on a network::
+
+        dphi_i = [omega_i - a sin(phi_i) + K w_i sum_j A[j, i] sin(phi_j - phi_i)] dt + sqrt(2 D) dW_i
+
+    Excitability ``a`` (the workbook's name; Shinomoto-Kuramoto call it
+    ``b``): an isolated noise-free unit with ``a > |omega|`` rests at a fixed
+    point and is excitable, with ``a < |omega|`` it rotates with period
+    ``2 pi / sqrt(omega^2 - a^2)``. ``D`` is the noise intensity
+    (``<eta_i(t) eta_j(s)> = 2 D delta_ij delta(t - s)``); ``w`` from
+    ``normalization`` (module docstring; default ``"n"``, the paper's ``K/N``).
+    With ``a = 0`` and identical ``omega`` this is the noisy Kuramoto model.
+    Integrated with Euler-Maruyama on E4 (additive noise: strong order 1).
+
+    Analytic:
+
+    * ``"noise_free_period"`` - ``2 pi / sqrt(omega^2 - a^2)`` (``inf`` if excitable).
+    * ``"mean_frequency"`` - mean rotation rate of an uncoupled unit with
+      noise (``K = 0``): overdamped motion in the tilted periodic potential
+      ``U = -a cos(phi) - omega phi`` (Risken, The Fokker-Planck Equation,
+      Sec. 11.4)::
+
+          v = 2 pi D (1 - e^{-2 pi omega / D}) / int_0^{2pi} int_0^{2pi}
+              exp([a cos(x - y) - a cos(x) - omega y] / D) dy dx
+
+    * ``"critical_coupling"`` / ``"steady_order_parameter"`` - for ``a = 0``,
+      identical ``omega``, all-to-all ``K/N`` and ``N -> inf`` (Sakaguchi,
+      Prog. Theor. Phys. 79, 39 (1988), https://doi.org/10.1143/PTP.79.39):
+      the incoherent state loses stability at ``K_c = 2 D``; above it
+      ``r = I_1(K r / D) / I_0(K r / D)``.
+    """
+
+    capabilities = frozenset({Capability.ANALYTIC})
+    substrate_kinds = frozenset({"static"})
+
+    def __init__(self, substrate, *, a: float, K: float, D: float, omega=1.0, normalization: str = "n"):
+        super().__init__(substrate)
+        if not (np.isfinite(a) and a >= 0):
+            raise ValueError("excitability a must be finite and non-negative")
+        if not (np.isfinite(D) and D >= 0) or not np.isfinite(K):
+            raise ValueError("D must be finite and non-negative, K finite")
+        self.omega = _per_node(omega, self.n, "omega")
+        self.a, self.K, self.D, self.normalization = float(a), float(K), float(D), normalization
+        B, w = _coupling(substrate, normalization)
+        self._coupling = _PhaseCoupling(B, w, 0.0)
+        self.params = {"a": self.a, "K": self.K, "D": self.D, "normalization": normalization}
+
+    def drift(self, t, phi):
+        return self.omega - self.a * np.sin(phi) + self.K * self._coupling(phi)
+
+    def initial_state(self, *, phases=None, rng=None) -> np.ndarray:
+        """Explicit ``phases``, or independent uniform phases on ``[0, 2pi)`` from ``rng``."""
+        if (phases is None) == (rng is None):
+            raise ValueError("give exactly one of phases, rng")
+        if phases is not None:
+            return _per_node(phases, self.n, "phases")
+        return as_generator(rng).uniform(0, 2 * np.pi, self.n)
+
+    def simulate(self, state0, *, times, dt: float, rng) -> Result:
+        """Euler-Maruyama with step ``dt`` (refined to divide each output
+        interval); phases are unwrapped."""
+        x0 = _per_node(state0, self.n, "state0")
+        run = E4.integrate_sde(self.drift, np.sqrt(2 * self.D), x0, _times(times), dt=dt, rng=rng)
+        z = order_parameter(run.x)
+        return Result(final_state=run.x[-1], times=run.t, states=run.x,
+                      trajectory={"r": np.abs(z), "psi": np.angle(z)},
+                      meta={"params": self.params, "n_steps": run.n_steps, "dt": dt})
+
+    def _uniform_omega(self) -> float:
+        if not np.all(self.omega == self.omega[0]):
+            raise ValueError("this result needs identical omega")
+        return float(self.omega[0])
+
+    def analytic(self, quantity: str):
+        w, a, D, K = self._uniform_omega(), self.a, self.D, self.K
+        if quantity == "noise_free_period":
+            return 2 * np.pi / np.sqrt(w * w - a * a) if abs(w) > a else np.inf
+        if quantity == "mean_frequency":
+            if D == 0:
+                return np.sign(w) * np.sqrt(w * w - a * a) if abs(w) > a else 0.0
+            inner = lambda y, x: np.exp((a * np.cos(x - y) - a * np.cos(x) - w * y) / D)  # noqa: E731
+            den, _ = _integrate.dblquad(inner, 0, 2 * np.pi, 0, 2 * np.pi, epsabs=0, epsrel=1e-11)
+            return float(2 * np.pi * D * (-np.expm1(-2 * np.pi * w / D)) / den)
+        if quantity in ("critical_coupling", "steady_order_parameter"):
+            if a != 0 or self.normalization != "n":
+                raise ValueError("this result is for a = 0 (noisy Kuramoto) with normalization='n'")
+            if quantity == "critical_coupling":
+                return 2 * D
+            if K <= 2 * D:
+                return 0.0
+            if D == 0:
+                return 1.0
+            f = lambda r: _special.i1(K * r / D) / _special.i0(K * r / D) - r  # noqa: E731
+            return float(_optimize.brentq(f, 1e-9, 1.0 - 1e-15, xtol=1e-14))
         raise ValueError(f"unknown analytic quantity {quantity!r}")

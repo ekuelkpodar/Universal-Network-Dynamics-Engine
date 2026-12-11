@@ -6,7 +6,7 @@ import pytest
 from scipy import sparse, stats
 
 from unde.engines import e4_ode as E4
-from unde.models import CoupledMapLattice, Kuramoto, SwingEquation
+from unde.models import ActiveRotators, CoupledMapLattice, Kuramoto, SwingEquation
 from unde.models.synchronization import order_parameter
 from unde.substrates import StaticGraph
 
@@ -259,3 +259,82 @@ def test_cml_custom_map_and_validation():
         CoupledMapLattice(ring(3), epsilon=1.2, a=2)
     with pytest.raises(ValueError):
         CoupledMapLattice(StaticGraph.from_edges(3, [(0, 1), (1, 2)], directed=True), epsilon=0.2, a=2)
+
+
+# =========================================================================== active rotators
+def empty(n):
+    return StaticGraph(sparse.csr_array((n, n)), directed=False)
+
+
+def test_active_rotators_drift_and_noise_free_limit():
+    g, A = weighted_digraph(6, n=7)
+    rng = np.random.default_rng(0)
+    omega, phi = rng.normal(1, 0.2, 7), rng.uniform(0, 2 * np.pi, 7)
+    m = ActiveRotators(g, a=0.7, K=1.4, D=0.3, omega=omega, normalization="none")
+    coup = np.array([sum(A[j, i] * np.sin(phi[j] - phi[i]) for j in range(7)) for i in range(7)])
+    np.testing.assert_allclose(m.drift(0, phi), omega - 0.7 * np.sin(phi) + 1.4 * coup, atol=1e-12)
+    # D = 0: Euler-Maruyama is explicit Euler, first order in dt against the ODE solution.
+    m0 = ActiveRotators(g, a=0.7, K=1.4, D=0.0, omega=omega, normalization="none")
+    t = np.array([0.0, 5.0])
+    exact = E4.integrate(m0.drift, phi, t, rtol=1e-12, atol=1e-12).x[-1]
+    errs = [np.abs(m0.simulate(phi, times=t, dt=dt, rng=0).final_state - exact).max() for dt in (0.01, 0.005)]
+    assert 1.8 < errs[0] / errs[1] < 2.2
+
+
+@pytest.mark.parametrize("a,D", [(1.2, 0.3), (0.8, 0.2), (1.0, 0.5)])
+def test_uncoupled_rotator_mean_frequency_matches_tilted_potential(a, D):
+    """Excitable (a > omega: noise-induced firing), oscillatory and
+    saddle-node cases: ensemble mean rotation rate over t in [20, 220] vs the
+    exact drift of the tilted periodic potential (measured |z| < 1.6 at dt = 0.02)."""
+    n = 2000
+    m = ActiveRotators(empty(n), a=a, K=0.0, D=D)
+    res = m.simulate(m.initial_state(rng=1), times=np.array([0.0, 20.0, 220.0]), dt=0.02, rng=2)
+    f = (res.states[2] - res.states[1]) / 200
+    assert abs(f.mean() - m.analytic("mean_frequency")) < 4 * f.std(ddof=1) / np.sqrt(n)
+
+
+def test_rotator_analytic_noise_free_limits():
+    for a in (0.6, 0.8):
+        m = ActiveRotators(empty(1), a=a, K=0, D=0.0)
+        v = np.sqrt(1 - a * a)
+        assert np.isclose(m.analytic("noise_free_period"), 2 * np.pi / v)
+        assert np.isclose(m.analytic("mean_frequency"), v)
+        # The noisy formula tends to the noise-free rate as D -> 0.
+        assert abs(ActiveRotators(empty(1), a=a, K=0, D=0.01).analytic("mean_frequency") - v) < 2e-3
+    excitable = ActiveRotators(empty(1), a=1.3, K=0, D=0.0)
+    assert excitable.analytic("noise_free_period") == np.inf and excitable.analytic("mean_frequency") == 0.0
+
+
+def test_noisy_kuramoto_order_parameter_matches_sakaguchi():
+    """a = 0, identical omega, K/N on K_400, D = 0.5: K_c = 2D = 1. At K = 2,
+    r solves r = I1(Kr/D)/I0(Kr/D) (measured 0.8316 vs 0.8315); at K = 0.6 the
+    state is incoherent (r = O(N^-1/2))."""
+    N, D = 400, 0.5
+    for K in (2.0, 0.6):
+        m = ActiveRotators(complete(N), a=0.0, K=K, D=D)
+        assert m.analytic("critical_coupling") == 2 * D
+        res = m.simulate(m.initial_state(rng=3), times=np.linspace(0, 150, 301), dt=0.01, rng=4)
+        r_bar = res["r"][100:].mean()
+        r_th = m.analytic("steady_order_parameter")
+        if K > 2 * D:
+            assert abs(r_bar - r_th) < 0.02
+            assert np.isclose(r_th, stats_i1_over_i0(K * r_th / D), atol=1e-12)
+        else:
+            assert r_th == 0.0 and r_bar < 4 / np.sqrt(N)
+
+
+def stats_i1_over_i0(x):
+    from scipy.special import i0, i1
+    return i1(x) / i0(x)
+
+
+def test_active_rotators_validation():
+    with pytest.raises(ValueError):
+        ActiveRotators(empty(3), a=-1, K=1, D=0.1)
+    with pytest.raises(ValueError):
+        ActiveRotators(empty(3), a=0.5, K=1, D=0.1).analytic("critical_coupling")
+    with pytest.raises(ValueError):
+        ActiveRotators(empty(3), a=0.5, K=1, D=0.1, omega=[1, 2, 3]).analytic("mean_frequency")
+    with pytest.raises(TypeError):
+        m = ActiveRotators(empty(3), a=0.5, K=1, D=0.1)
+        m.simulate(np.zeros(3), times=[0, 1], dt=0.1, rng=None)

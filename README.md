@@ -44,7 +44,7 @@ Passing `None` raises an error, so every run can be reproduced.
 | `unde.registry` | Workbook loader: one frozen `ModelRecord` dataclass per row. Provides `get`, `filter(engine=, family=, wave=, status=, substrate=)`, and the Relations tab as `relations_graph()` (a `networkx.MultiDiGraph`). Every malformed row is reported in a single `RegistryError`. |
 | `unde.substrates` | `Substrate` interface (each accessor takes an optional time `t`) and `StaticGraph`, a weighted directed graph stored as scipy CSR with `A[i, j]` = weight of `i -> j`. `operators` builds Laplacians and row-normalised matrices. |
 | `unde.core` | `Model` base: `initial_state` and `simulate` are required; `fit`, `intervene` and `analytic` are optional and declared through `capabilities`. Models with no substrate kinds are population-level and take no substrate. `@implements("PM-xxx", engine="Ex")` checks the ID, engine, capabilities and substrate kinds against the workbook at import. `as_generator`/`spawn` handle RNG. `events.EventHistory` holds marked event times; `kernels` provides normalised memory kernels (exponential, power-law). |
-| `unde.engines` | `e1_discrete` (Gillespie, synchronous and asynchronous stepping), `e2_monotone` (frontier expansion for edge-trial and threshold rules), `e3_linear` (iterate, solve, `expm_multiply` propagation, stationary distribution), `e4_ode` (`solve_ivp` integration with events, map iteration, fixed points with Jacobian eigenvalues, map Lyapunov exponents), `e5_point` (Ogata thinning, log-likelihood, time-rescaling and maximum likelihood for any `IntensityRule`, plus the generic `LinearExcitation` rule). Engines contain no model-specific logic. |
+| `unde.engines` | `e1_discrete` (Gillespie, synchronous and asynchronous stepping), `e2_monotone` (frontier expansion for edge-trial and threshold rules), `e3_linear` (iterate, solve, `expm_multiply` propagation, stationary distribution), `e4_ode` (`solve_ivp` integration with events, map iteration, fixed points with Jacobian eigenvalues, map Lyapunov exponents, Itô SDEs by Euler–Maruyama or Milstein), `e5_point` (Ogata thinning, log-likelihood, time-rescaling and maximum likelihood for any `IntensityRule`, plus the generic `LinearExcitation` rule). Engines contain no model-specific logic. |
 | `unde.models` | Model implementations. They build the engine's rule or operator and contain no numerical-method code. |
 
 ## Implemented models
@@ -70,6 +70,7 @@ Passing `None` raises an error, so every run can be reproduced.
 | PM-060 | Coupled map lattice | E4 | Kaneko 1984 (10.1143/ptp.72.480), on a graph with in-neighbour averaging | analytic: transverse exponents of synchrony |
 | PM-094 | Hawkes process | E5 | Hawkes 1971 (10.1093/biomet/58.1.83); one stream per node, `K = alpha A^T` | analytic: branching ratio, stationary rate, exact expected intensity/count (exp. kernel); fit: MLE |
 | PM-117 | Swing equation (second-order Kuramoto) | E4 | Filatrella et al. 2008 (10.1140/epjb/e2008-00098-8) | analytic: synchronous state and its eigenvalues; Kuramoto limit |
+| PM-217 | Active rotators (noisy; noisy Kuramoto at a = 0) | E4 (SDE) | Shinomoto–Kuramoto 1986 (10.1143/ptp.75.1105) | analytic: noise-free period, exact noisy mean frequency (tilted potential), noisy-Kuramoto `K_c = 2D` and order parameter (Sakaguchi 1988) |
 | PM-146 | HawkesN (SIR-Hawkes) | E5 | Rizoiu et al. 2018 (10.1145/3178876.3186108); population-level | analytic: SIR parameters, final size; fit: MLE |
 
 Kernels are normalised to
@@ -108,6 +109,8 @@ Each model is tested against a known result, not only for running without error:
   - the Lorentzian closed forms hold (Ott–Antonsen)
   - Gaussian populations reach the self-consistent steady r within 0.01 (measured ~1e-3) and stay incoherent below `K_c`
 - **Swing equation:** the two-node synchronous state `sin φ = P/K` has the exact eigenvalues, and a ring relaxes to the computed locked state.
+- **SDE engine:** Ornstein–Uhlenbeck moments match the Euler–Maruyama recursion exactly and converge to the continuum. On geometric Brownian motion, measured strong orders are 0.49 (Euler–Maruyama) and 0.99 (Milstein).
+- **Active rotators:** the uncoupled noisy mean frequency matches the exact tilted-potential formula in the excitable, oscillatory and saddle-node regimes; a 5% error in `a` would be off by 17–29 SE. With `a = 0`, the order parameter matches Sakaguchi's `r = I1(Kr/D)/I0(Kr/D)` (0.8316 vs 0.8315).
 - **Coupled map lattice:** reproduces Kaneko's ring form. On a ring of 4 with a=2, synchrony is stable exactly for 1/2 < ε < 3/4, and the tangent-vector exponent matches the analytic transverse exponent.
 
 `tests/test_relations.py` adds cross-checks from the Relations tab, each first confirming the relation is listed in the workbook:
@@ -127,8 +130,8 @@ Each model is tested against a known result, not only for running without error:
 
 - Engines E6–E13: branching, load redistribution, flow optimisation, queueing, structural, fixed-point clearing, agent simulation and network equation solvers.
 - The event-queue half of E5 (scheduled-event simulation for spiking models PM-062/071), and the other E5 models (marked, spatiotemporal, nonlinear Hawkes, ETAS, and so on).
-- E4: stochastic differential equations (PM-217 active rotators and others), delays, and the other 50 E4 models.
-- The other 213 registry models, including the remaining wave-1 models on E1/E2/E3 (SEIRS, rumour models, Ising/Glauber, q-voter, noisy voter, and so on).
+- E4: delays, and the other 49 E4 models. PM-112 (stochastic) needs temporal/adaptive substrates.
+- The other 212 registry models, including the remaining wave-1 models on E1/E2/E3 (SEIRS, rumour models, Ising/Glauber, q-voter, noisy voter, and so on).
 - Temporal, multilayer, higher-order and adaptive substrates. The interface allows for them (time-parameterised accessors and per-model `substrate_kinds`), but none is implemented.
 - The `intervene` capability (no model declares it yet). `fit` exists for PM-094 and PM-146 only.
 - Loading the Aliases, Methods, Problems, Families-detail, Reclassified and Dashboard tabs into the library. They are reference only for now; the Families, Engines and Dropdown options tabs are used for validation.

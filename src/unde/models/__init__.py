@@ -5,7 +5,7 @@ from .adoption import Bass, Gompertz
 from .cascade import IndependentCascade, LinearThreshold, WattsCascade
 from .compartmental import SEIR, SI, SIR, SIRS, SIS
 from .hawkes import Hawkes, HawkesN
-from .synchronization import CoupledMapLattice, Kuramoto, SwingEquation
+from .synchronization import ActiveRotators, CoupledMapLattice, Kuramoto, SwingEquation
 from .opinion import FriedkinJohnsen, Voter
 from .linear import DeGroot, LaplacianDiffusion, RandomWalkWithRestart
 
@@ -13,5 +13,5 @@ __all__ = [
     "SI", "SIS", "SIR", "SIRS", "SEIR", "IndependentCascade", "LinearThreshold", "WattsCascade",
     "RandomWalkWithRestart", "LaplacianDiffusion", "DeGroot", "Hawkes", "HawkesN",
     "Bass", "Gompertz", "Kuramoto", "SwingEquation", "CoupledMapLattice",
-    "Voter", "FriedkinJohnsen",
+    "Voter", "FriedkinJohnsen", "ActiveRotators",
 ]
