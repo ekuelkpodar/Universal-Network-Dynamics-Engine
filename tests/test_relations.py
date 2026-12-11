@@ -20,7 +20,7 @@ from unde.core import spawn
 from unde.core.events import EventHistory
 from unde.core.kernels import ExponentialKernel, PowerLawKernel
 from unde.models import (
-    SIR, DeGroot, Hawkes, HawkesN, IndependentCascade, LaplacianDiffusion,
+    SIR, DeGroot, FriedkinJohnsen, Hawkes, HawkesN, IndependentCascade, LaplacianDiffusion,
     LinearThreshold, RandomWalkWithRestart, SwingEquation, WattsCascade,
 )
 from unde.substrates import StaticGraph
@@ -195,6 +195,32 @@ def test_laplacian_diffusion_is_continuous_time_walk_distribution(registry):
     freq = ends / R
     se = np.sqrt(x_t * (1 - x_t) / R)
     assert np.all(np.abs(freq - x_t) <= 4.5 * se), (freq, x_t)
+
+
+def test_friedkin_johnsen_without_stubbornness_is_degroot(registry):
+    """PM-047 generalizes PM-046 (zero attachment to initial beliefs): with
+    susceptibility 1 every iterate equals DeGroot's (to rounding); as the uniform
+    susceptibility lambda -> 1 the FJ equilibrium tends to the DeGroot
+    consensus pi . x0 at first order in (1 - lambda)."""
+    assert_relation(registry, "PM-047", "generalizes", "PM-046")
+    rng = np.random.default_rng(6)
+    while True:
+        G = nx.gnp_random_graph(12, 0.3, seed=int(rng.integers(1 << 30)), directed=True)
+        if nx.is_strongly_connected(G) and nx.is_aperiodic(G):
+            break
+    for u, v in G.edges:
+        G[u][v]["weight"] = rng.uniform(0.5, 2.0)
+    g = StaticGraph.from_networkx(G)
+    x0 = rng.normal(size=g.n_nodes)
+    fj, dg = FriedkinJohnsen(g, susceptibility=1.0), DeGroot(g)
+    a = fj.simulate(x0, n_iter=40, record=True).states
+    b = dg.simulate(x0, n_iter=40, record=True).states
+    np.testing.assert_allclose(a, b, rtol=1e-14, atol=1e-15)  # equal up to summation order
+    consensus = dg.analytic("consensus", x0=x0)
+    errs = np.array([np.abs(FriedkinJohnsen(g, susceptibility=1 - d).analytic("equilibrium", x0=x0) - consensus).max()
+                     for d in (1e-2, 1e-3, 1e-4)])
+    ratios = errs[:-1] / errs[1:]
+    assert np.all(np.abs(ratios - 10) < 0.5), (errs, ratios)
 
 
 # =========================================================================== E5

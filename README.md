@@ -51,8 +51,11 @@ Passing `None` raises an error, so every run can be reproduced.
 
 | ID | Model | Engine | Standard form / source | Capabilities |
 |---|---|---|---|---|
+| PM-001 | SI | E1 | Pastor-Satorras et al. 2015 (10.1103/revmodphys.87.925) | analytic: logistic mean field, exact complete-graph takeover time |
 | PM-002 | SIS | E1 | Markovian network SIS, Pastor-Satorras et al. 2015 (10.1103/revmodphys.87.925) | analytic: NIMFA threshold, homogeneous mean field |
 | PM-003 | SIR | E1 | Kermack–McKendrick 1927 (10.1098/rspa.1927.0118), constant-rate Markovian form | analytic: R0, final size (Lambert W) |
+| PM-004 | SIRS | E1 | Pastor-Satorras et al. 2015 | analytic: endemic state, mean-field ODE (on E4) |
+| PM-005 | SEIR | E1 | Pastor-Satorras et al. 2015 | analytic: R0, final size, early growth rate, mean-field ODE (on E4) |
 | PM-015 | Independent Cascade | E2 | Goldenberg et al. 2001 (10.1023/a:1011122126881); Kempe et al. 2003 | live-edge coupling |
 | PM-019 | Linear Threshold | E2 | Kempe et al. 2003 (10.1145/956750.956769); workbook cites Granovetter 1978 (10.1086/226707) | |
 | PM-020 | Watts Cascade | E2 | Watts 2002 (10.1073/pnas.082090499) | analytic: cascade condition, global-cascade probability |
@@ -60,7 +63,9 @@ Passing `None` raises an error, so every run can be reproduced.
 | PM-026 | Gompertz | E4 | `a·exp(-b·e^(-ct))`, Winsor 1932 (10.1073/pnas.18.1.1); workbook cites Gompertz 1825 (10.1098/rstl.1825.0026) | analytic: exact curve, inflection |
 | PM-029 | Random Walk with Restart | E3 | Tong et al. 2006 (10.1109/icdm.2006.70) | analytic: stationary scores |
 | PM-031 | Graph Laplacian diffusion | E3 | Masuda et al. 2017 (10.1016/j.physrep.2017.07.007) | analytic: stationary state |
+| PM-045 | Voter (node or link update) | E1 | Holley–Liggett 1975 (10.1214/aop/1176996306) | analytic: consensus probability (martingale weights), exact complete-graph consensus time |
 | PM-046 | DeGroot | E3 | DeGroot 1974 (10.1080/01621459.1974.10480137) | analytic: influence vector, consensus |
+| PM-047 | Friedkin–Johnsen | E3 | Friedkin–Johnsen 1990 (10.1080/0022250x.1990.9990069) | analytic: equilibrium |
 | PM-058 | Kuramoto | E4 | Kuramoto 1975 (10.1007/BFb0013365), phase lag from Sakaguchi–Kuramoto 1986; workbook cites the Acebrón et al. 2005 review | analytic: critical coupling, steady r from the self-consistency equation |
 | PM-060 | Coupled map lattice | E4 | Kaneko 1984 (10.1143/ptp.72.480), on a graph with in-neighbour averaging | analytic: transverse exponents of synchrony |
 | PM-094 | Hawkes process | E5 | Hawkes 1971 (10.1093/biomet/58.1.83); one stream per node, `K = alpha A^T` | analytic: branching ratio, stationary rate, exact expected intensity/count (exp. kernel); fit: MLE |
@@ -78,6 +83,11 @@ Status column has not been edited.
 ## Verification
 
 Each model is tested against a known result, not only for running without error:
+- **SI:** the expected complete-graph takeover time is exact. Infection times match first-passage percolation with Exp(βA) arc lengths, compared in distribution.
+- **SIRS:** endemic prevalence matches the mean-field `i*` (measured at N = 250 to 2000; no systematic bias). The mean field has the SIS and SIR limits.
+- **SEIR:** the final size equals Kermack–McKendrick. The early growth rate is the root of `(r+σ)(r+γ) = σβk`, and the latent stage is exactly exponential.
+- **Voter:** for both update rules, consensus probabilities match `π·x0` (degree-weighted or uniform) on undirected and weighted directed graphs. The complete-graph consensus time is exact, and a node that listens to no one decides the outcome.
+- **Friedkin–Johnsen:** converges to `(I-ΛW)^-1(I-Λ)u`.
 - **SIS/SIR:** mean prevalence on a complete graph converges to the mean-field ODE as N grows. SIR's final size matches the Kermack–McKendrick equation within sampling error, and the seed's escape probability is exact.
 - **IC:** with p=1 it activates exactly the reachable set; with p=0, only the seeds.
 - **LT:** thresholds above 1 never spread, and activation probabilities on a path are exactly wᵈ.
@@ -104,6 +114,7 @@ Each model is tested against a known result, not only for running without error:
 - IC = bond-percolation cluster (coupled exactly, and in distribution by full enumeration)
 - LT = live-edge triggering model (exact enumeration)
 - Watts = LT with 1/k weights
+- Friedkin–Johnsen with susceptibility 1 = DeGroot, and its equilibrium → DeGroot consensus at first order as susceptibility → 1
 - DeGroot step = Euler step of Laplacian diffusion (first-order convergence)
 - RWR with r→0 = random-walk stationary distribution
 - Laplacian diffusion = continuous-time random walk (Monte Carlo)
@@ -117,7 +128,7 @@ Each model is tested against a known result, not only for running without error:
 - Engines E6–E13: branching, load redistribution, flow optimisation, queueing, structural, fixed-point clearing, agent simulation and network equation solvers.
 - The event-queue half of E5 (scheduled-event simulation for spiking models PM-062/071), and the other E5 models (marked, spatiotemporal, nonlinear Hawkes, ETAS, and so on).
 - E4: stochastic differential equations (PM-217 active rotators and others), delays, and the other 50 E4 models.
-- The other 218 registry models, including the other wave-1 models on E1/E2/E3 (SI, SIRS, SEIR, voter, Ising/Glauber, Friedkin–Johnsen, and so on).
+- The other 213 registry models, including the remaining wave-1 models on E1/E2/E3 (SEIRS, rumour models, Ising/Glauber, q-voter, noisy voter, and so on).
 - Temporal, multilayer, higher-order and adaptive substrates. The interface allows for them (time-parameterised accessors and per-model `substrate_kinds`), but none is implemented.
 - The `intervene` capability (no model declares it yet). `fit` exists for PM-094 and PM-146 only.
 - Loading the Aliases, Methods, Problems, Families-detail, Reclassified and Dashboard tabs into the library. They are reference only for now; the Families, Engines and Dropdown options tabs are used for validation.
