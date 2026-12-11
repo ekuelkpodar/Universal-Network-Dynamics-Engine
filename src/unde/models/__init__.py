@@ -3,13 +3,13 @@ workbook row (via @implements), so a workbook mismatch fails at import."""
 
 from .adoption import Bass, Gompertz
 from .cascade import IndependentCascade, LinearThreshold, WattsCascade
-from .compartmental import SIR, SIS
+from .compartmental import SEIR, SI, SIR, SIRS, SIS
 from .hawkes import Hawkes, HawkesN
 from .synchronization import CoupledMapLattice, Kuramoto, SwingEquation
 from .linear import DeGroot, LaplacianDiffusion, RandomWalkWithRestart
 
 __all__ = [
-    "SIS", "SIR", "IndependentCascade", "LinearThreshold", "WattsCascade",
+    "SI", "SIS", "SIR", "SIRS", "SEIR", "IndependentCascade", "LinearThreshold", "WattsCascade",
     "RandomWalkWithRestart", "LaplacianDiffusion", "DeGroot", "Hawkes", "HawkesN",
     "Bass", "Gompertz", "Kuramoto", "SwingEquation", "CoupledMapLattice",
 ]
