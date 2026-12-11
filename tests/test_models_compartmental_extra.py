@@ -1,4 +1,4 @@
-"""PM-001 SI, PM-004 SIRS and PM-005 SEIR."""
+"""PM-001 SI, PM-004 SIRS, PM-005 SEIR and PM-006 SEIRS."""
 
 import networkx as nx
 import numpy as np
@@ -9,7 +9,7 @@ from scipy.sparse import csgraph
 
 from unde.core import spawn
 from unde.engines.e1_discrete import sample_counts
-from unde.models import SEIR, SI, SIRS, SIS
+from unde.models import SEIR, SEIRS, SI, SIRS, SIS
 from unde.substrates import StaticGraph
 
 
@@ -171,3 +171,52 @@ def test_seir_latent_period_is_exponential():
     p = sigma * (np.exp(-gamma * t) - np.exp(-sigma * t)) / (sigma - gamma)
     assert np.all(np.abs(I - p) < 4 * np.sqrt(p * (1 - p) / N))
     assert np.all(m.initial_state(infected=[0, 5]) [[0, 5]] == 2)
+
+
+# =========================================================================== SEIRS
+def test_seirs_endemic_state_balances_flows_and_limits():
+    N = 100
+    k = N - 1
+    bk, sg, g, w = 4.0, 0.5, 1.0, 0.25
+    m = SEIRS(complete(N), beta=bk / k, sigma=sg, gamma=g, omega=w)
+    s, e, i, r = m.analytic("endemic_state")
+    assert np.isclose(s + e + i + r, 1)
+    assert np.allclose([bk * s * i, sg * e, g * i], w * r)  # all four flows equal
+    traj = m.analytic("mean_field", t=np.linspace(0, 400, 5), i0=0.01)
+    np.testing.assert_allclose(traj[-1], [s, e, i, r], atol=1e-7)
+    # sigma -> inf: SIRS endemic state (E empties)
+    fast = SEIRS(complete(N), beta=bk / k, sigma=1e7, gamma=g, omega=w).analytic("endemic_state")
+    np.testing.assert_allclose(fast[[0, 2, 3]], SIRS(complete(N), beta=bk / k, gamma=g, omega=w)
+                               .analytic("endemic_state"), atol=1e-6)
+    np.testing.assert_array_equal(SEIRS(complete(N), beta=0.5 / k, sigma=1, gamma=1, omega=1)
+                                  .analytic("endemic_state"), [1, 0, 0, 0])
+
+
+def test_seirs_without_waning_is_seir():
+    N = 50
+    kw = dict(beta=2.0 / (N - 1), sigma=0.7, gamma=1.0)
+    seirs, seir = SEIRS(complete(N), omega=0.0, **kw), SEIR(complete(N), **kw)
+    t = np.linspace(0, 30, 7)
+    np.testing.assert_allclose(seirs.analytic("mean_field", t=t, i0=0.05),
+                               seir.analytic("mean_field", t=t, i0=0.05), atol=1e-10)
+    x0 = seirs.initial_state(infected=[0, 1])
+    a, b = seirs.simulate(x0, rng=4), seir.simulate(x0, rng=4)  # same rule -> same path
+    np.testing.assert_array_equal(a.final_state, b.final_state)
+    np.testing.assert_allclose(a.times, b.times)
+
+
+@pytest.mark.slow
+def test_seirs_endemic_prevalence_matches_mean_field():
+    """K_500, beta k = 4, sigma = 0.5, gamma = 1, omega = 0.25: time-averaged
+    infectious fraction over t in [60, 200] matches i*."""
+    N, R = 500, 12
+    m = SEIRS(complete(N), beta=4 / (N - 1), sigma=0.5, gamma=1.0, omega=0.25)
+    grid = np.linspace(60, 200, 701)
+    vals = []
+    for g in spawn(17, R):
+        res = m.simulate(m.initial_state(fraction=0.1, rng=g), rng=g, t_max=200)
+        vals.append((sample_counts(res.times, res["I"], grid) / N).mean())
+    vals = np.array(vals)
+    i_star = m.analytic("endemic_state")[2]
+    assert abs(vals.mean() - i_star) < 4 * vals.std(ddof=1) / np.sqrt(R) + 0.002
+    assert abs(vals.mean() - i_star) < 0.006

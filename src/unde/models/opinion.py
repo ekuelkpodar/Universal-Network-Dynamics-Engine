@@ -1,5 +1,5 @@
-"""Opinion dynamics: the voter model (PM-045) on engine E1 and the
-Friedkin-Johnsen model (PM-047) on engine E3."""
+"""Opinion dynamics: the voter (PM-045), noisy voter (PM-109) and q-voter
+(PM-105) models on engine E1, and the Friedkin-Johnsen model (PM-047) on engine E3."""
 
 from __future__ import annotations
 
@@ -107,6 +107,159 @@ class Voter(_MarkovEpidemic):
             j = np.arange(1, N)
             visits = 2 * np.minimum(k, j) * (N - np.maximum(k, j)) / N
             return float(np.sum(visits * (N - 1) / (2 * j * (N - j))))
+        raise ValueError(f"unknown analytic quantity {quantity!r}")
+
+
+def _complete_graph_birth_death(N: int, rate01, rate10, k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rates ``k -> k+1`` and ``k -> k-1`` of the number of ones on the
+    unweighted complete graph ``K_N`` for a fraction-of-neighbours rule: a 0
+    with ``k`` ones among its ``N - 1`` neighbours flips at
+    ``rate01(k / (N - 1))``, a 1 at ``rate10((N - k) / (N - 1))``."""
+    if N < 2:
+        raise ValueError("need N >= 2")
+    return (N - k) * rate01(k / (N - 1)), k * rate10((N - k) / (N - 1))
+
+
+def _complete_graph_binary_stationary(N: int, rate01, rate10) -> np.ndarray:
+    """Exact stationary law of the number of ones on ``K_N`` (an irreducible birth-death chain)."""
+    up, _ = _complete_graph_birth_death(N, rate01, rate10, np.arange(N))
+    _, down = _complete_graph_birth_death(N, rate01, rate10, np.arange(1, N + 1))
+    return E1.birth_death_stationary(up, down)
+
+
+# =========================================================================== noisy voter
+@implements("PM-109", engine="E1")
+class NoisyVoter(Voter):
+    """Noisy voter model: voter copying plus spontaneous opinion changes.
+
+    Standard form (Kirman, "Ants, rationality, and recruitment", Q. J. Econ.
+    108, 137 (1993), https://doi.org/10.2307/2118498, and Granovetter-Soong;
+    workbook cites the review arXiv:2507.11521): each node copies as in the
+    voter model (PM-045, ``update="node"`` or ``"link"``) with its rate scaled
+    by ``copy_rate`` ``h``, and independently switches to the other opinion
+    at rate ``noise_rate`` ``a``. ``a = 0`` is the voter model.
+
+    The noise makes the chain ergodic: there is no absorbing consensus.
+
+    Analytic:
+
+    * ``"mean_relaxation"`` - exact ``E[pi . x(t)] = 1/2 + (pi . x0 - 1/2) e^{-2 a t}``
+      with ``pi`` the voter martingale weights (``martingale_weights()``):
+      copying leaves ``pi . x`` a martingale, and the noise pulls every
+      ``E[x_i]`` toward 1/2 at rate ``2a``. Arrays of ``t`` are accepted.
+    * ``"complete_graph_stationary"`` - exact stationary law of the number
+      of ones on the unweighted complete graph (node update; birth-death chain).
+    """
+
+    def __init__(self, substrate, *, noise_rate: float, copy_rate: float = 1.0, update: str = "node"):
+        super().__init__(substrate, update=update)
+        self.a = float(noise_rate)
+        self.h = float(copy_rate)
+        for name, v in (("noise_rate", self.a), ("copy_rate", self.h)):
+            if not (np.isfinite(v) and v >= 0):
+                raise ValueError(f"{name} must be a finite non-negative number")
+        self.params = {"update": update, "noise_rate": self.a, "copy_rate": self.h}
+
+    def rule(self) -> E1.TransitionRule:
+        return E1.TransitionRule(2, (E1.Induced(0, 1, 1, self.h), E1.Induced(1, 0, 0, self.h),
+                                     E1.Spontaneous(0, 1, self.a), E1.Spontaneous(1, 0, self.a)),
+                                 normalize=self.update == "node")
+
+    def _can_absorb(self) -> bool:
+        return self.a == 0
+
+    def analytic(self, quantity: str, *, x0=None, t=None):
+        if quantity == "mean_relaxation":
+            if x0 is None or t is None:
+                raise ValueError("mean_relaxation needs x0 and t")
+            m0 = Voter.analytic(self, "consensus_probability", x0=x0)
+            return 0.5 + (m0 - 0.5) * np.exp(-2 * self.a * np.asarray(t, dtype=float))
+        if quantity == "complete_graph_stationary":
+            if self.update != "node":
+                raise ValueError("the closed form is for node update")
+            a, h = self.a, self.h
+            return _complete_graph_binary_stationary(self.n, lambda f: a + h * f, lambda f: a + h * f)
+        raise ValueError(f"unknown analytic quantity {quantity!r}")
+
+
+# =========================================================================== q-voter
+@implements("PM-105", engine="E1")
+class QVoter(_MarkovEpidemic):
+    """Nonlinear q-voter model with noise.
+
+    Standard form (Castellano, Munoz & Pastor-Satorras, "Nonlinear q-voter
+    model", Phys. Rev. E 80, 041129 (2009), https://doi.org/10.1103/physreve.80.041129):
+    an updated node draws ``q`` in-neighbours with repetition (with probability
+    ``A[j, i] / s_i`` each). If they all hold the same opinion, the node adopts
+    it; otherwise it flips with probability ``eps``. A node whose in-neighbour
+    fraction holding the other opinion is ``f`` (and own-opinion fraction ``g``)
+    therefore flips with probability ``f^q + eps (1 - f^q - g^q)``.
+    ``q = 1, eps = 0`` is the voter model (PM-045). Nodes with no in-neighbours
+    never change.
+
+    The workbook gives discrete time: the default ``method="sequential"`` is
+    random-sequential Monte Carlo with ``n_steps`` sweeps. ``method="gillespie"``
+    is the continuous-time form (each node updates at rate 1).
+
+    Analytic (homogeneous mean field ``dx/dt = F(x)`` for the fraction of ones):
+
+    * ``"mean_field_rhs"`` - ``F(x) = (1-x)[x^q + eps c] - x[(1-x)^q + eps c]``,
+      ``c = 1 - x^q - (1-x)^q``.
+    * ``"critical_noise"`` - ``eps_c = (q-1) / (2^q - 2)``, where ``F'(1/2)``
+      changes sign (for ``q >= 2``; from linearising ``F`` at ``x = 1/2``):
+      the disordered state is stable for ``eps > eps_c``. Consensus (``x = 0, 1``)
+      is always a fixed point.
+    * ``"complete_graph_exit_probability"`` - exact probability, from each
+      number of ones ``k = 0 .. N``, that the unweighted complete graph ends at
+      all ones (birth-death chain; same for continuous time and for random
+      updates with replacement). Consensus is absorbing for every ``eps``: a
+      node whose sampled neighbours all agree with it never flips.
+    """
+
+    compartments = ("opinion0", "opinion1")
+    capabilities = frozenset({Capability.ANALYTIC})
+    default_method = "sequential"
+
+    def __init__(self, substrate, *, q: int, eps: float):
+        super().__init__(substrate)
+        self._check_weights()
+        if int(q) != q or q < 1:
+            raise ValueError("q must be a positive integer")
+        if not (0 <= eps <= 1):
+            raise ValueError("eps must lie in [0, 1]")
+        self.q, self.eps = int(q), float(eps)
+        self.params = {"q": self.q, "eps": self.eps}
+
+    def _flip(self, other: np.ndarray, own: np.ndarray) -> np.ndarray:
+        fo, fs = other ** self.q, own ** self.q
+        return fo + self.eps * np.maximum(1.0 - fo - fs, 0.0) * ((other + own) > 0)
+
+    def rule(self) -> E1.TransitionRule:
+        flip = self._flip
+        return E1.TransitionRule(2, (E1.Dependent(0, 1, lambda c: flip(c[:, 1], c[:, 0])),
+                                     E1.Dependent(1, 0, lambda c: flip(c[:, 0], c[:, 1]))), normalize=True)
+
+    initial_state = Voter.initial_state
+
+    def _can_absorb(self) -> bool:
+        return self.eps == 0  # with noise, absorption can take exponentially long
+
+    def analytic(self, quantity: str, *, x=None):
+        q, eps = self.q, self.eps
+        if quantity == "mean_field_rhs":
+            if x is None:
+                raise ValueError("give x")
+            x = np.asarray(x, dtype=float)
+            c = 1 - x ** q - (1 - x) ** q
+            return (1 - x) * (x ** q + eps * c) - x * ((1 - x) ** q + eps * c)
+        if quantity == "critical_noise":
+            if q < 2:
+                raise ValueError("there is no ordering transition for q = 1")
+            return (q - 1) / (2 ** q - 2)
+        if quantity == "complete_graph_exit_probability":
+            r = lambda f: self._flip(f, 1 - f)  # noqa: E731
+            up, down = _complete_graph_birth_death(self.n, r, r, np.arange(1, self.n))
+            return E1.birth_death_exit_probability(up, down)
         raise ValueError(f"unknown analytic quantity {quantity!r}")
 
 

@@ -1,4 +1,4 @@
-"""PM-045 voter and PM-047 Friedkin-Johnsen."""
+"""PM-045 voter, PM-109 noisy voter, PM-105 q-voter and PM-047 Friedkin-Johnsen."""
 
 import networkx as nx
 import numpy as np
@@ -6,7 +6,8 @@ import pytest
 from scipy import sparse
 
 from unde.core import spawn
-from unde.models import FriedkinJohnsen, Voter
+from unde.engines.e1_discrete import sample_counts, time_average_counts
+from unde.models import FriedkinJohnsen, NoisyVoter, QVoter, Voter
 from unde.substrates import StaticGraph
 
 
@@ -171,3 +172,100 @@ def test_fj_validation():
         FriedkinJohnsen(g, susceptibility=1.2)
     with pytest.raises(ValueError):
         FriedkinJohnsen(StaticGraph.from_edges(3, [(0, 1), (1, 0)], directed=True), susceptibility=0.5)
+
+
+# =========================================================================== noisy voter / q-voter
+def stationary_histogram(model, N, t_burn, t_end, seed, n_batches=10):
+    """Time-averaged law of the number of ones, with batch means across ``n_batches`` runs."""
+    hs = []
+    for g in spawn(seed, n_batches):
+        res = model.simulate(model.initial_state(count=N // 2, rng=g), rng=g, method="gillespie", t_max=t_end)
+        hs.append(time_average_counts(res.times, res["opinion1"], t_burn, t_end, N + 1))
+    hs = np.array(hs)
+    return hs.mean(axis=0), hs.std(axis=0, ddof=1) / np.sqrt(n_batches)
+
+
+@pytest.mark.parametrize("update", ["node", "link"])
+def test_noisy_voter_mean_relaxation_is_exact(update):
+    g = star_with_tail()
+    m = NoisyVoter(g, noise_rate=0.15, copy_rate=1.3, update=update)
+    x0 = m.initial_state(ones=[0])  # pi . x0 != 1/2 (node update: 6/20; link: 1/11)
+    t = np.array([0.5, 1.5, 3.0, 6.0])
+    w = m.martingale_weights()
+    R = 3000
+    vals = np.array([m.simulate(x0, rng=gen, t_max=6.5, t_eval=t).states @ w for gen in spawn(21, R)])
+    expect = m.analytic("mean_relaxation", x0=x0, t=t)
+    assert np.isclose(m.analytic("mean_relaxation", x0=x0, t=0.0), w @ x0)
+    se = vals.std(axis=0, ddof=1) / np.sqrt(R)
+    assert np.all(np.abs(vals.mean(axis=0) - expect) < 4 * se)
+
+
+@pytest.mark.slow
+def test_noisy_voter_complete_graph_stationary_law():
+    N = 12
+    m = NoisyVoter(complete(N), noise_rate=0.08, copy_rate=1.0)
+    p = m.analytic("complete_graph_stationary")
+    assert np.isclose(p.sum(), 1) and np.allclose(p, p[::-1])  # symmetric under 0 <-> 1
+    assert p[0] > p[N // 2]  # small noise: mostly near consensus (Kirman's bimodal regime)
+    est, se = stationary_histogram(m, N, 50.0, 3000.0, 22)
+    assert np.all(np.abs(est - p) < 5 * se + 2e-3)
+
+
+def test_qvoter_flip_probability():
+    """Two of three in-neighbours disagree: q = 2, eps = 0.1 gives (2/3)^2 + 0.1 (1 - 4/9 - 1/9)."""
+    g = StaticGraph.from_edges(4, [(1, 0), (2, 0), (3, 0)], directed=True)
+    m = QVoter(g, q=2, eps=0.1)
+    from unde.engines.e1_discrete import neighbour_counts
+    x = np.array([0, 1, 1, 0])
+    rule = m.rule()
+    inv = np.array([1 / 3, 0, 0, 0])
+    h = rule.hazards(np.array([0]), x, neighbour_counts(g, x, 2), inv)
+    assert np.isclose(h.sum(), 4 / 9 + 0.1 * (1 - 4 / 9 - 1 / 9))
+    assert rule.hazards(np.array([1]), x, neighbour_counts(g, x, 2), np.zeros(4)).sum() == 0  # isolated: frozen
+
+
+def test_qvoter_complete_graph_exit_probability():
+    """K_10, q = 3, eps = 0.25, three ones: probability of ending at all ones."""
+    N, k, R = 10, 3, 3000
+    m = QVoter(complete(N), q=3, eps=0.25)
+    P = m.analytic("complete_graph_exit_probability")
+    assert P[0] == 0 and np.isclose(P[-1], 1) and np.allclose(P + P[::-1], 1)  # 0 <-> 1 symmetry
+    x0 = m.initial_state(ones=np.arange(k))
+    wins = []
+    for g in spawn(23, R):
+        res = m.simulate(x0, rng=g, method="gillespie", t_max=1e6)
+        assert res.meta["stop_reason"] == "absorbing"
+        wins.append(res.final_state[0])
+    p = P[k]
+    assert abs(np.mean(wins) - p) < 4 * np.sqrt(p * (1 - p) / R)
+    # q = 1, eps = 0 is the voter model: P_k = k / N
+    np.testing.assert_allclose(QVoter(complete(N), q=1, eps=0.0).analytic("complete_graph_exit_probability"),
+                               np.arange(N + 1) / N)
+
+
+def test_qvoter_critical_noise_separates_ordered_and_disordered():
+    """F'(1/2) changes sign at eps_c = (q-1)/(2^q-2). For q = 4 the flow on
+    (1/2, 1) then runs all the way to consensus below eps_c (F > 0) and back
+    to the disordered x = 1/2 above it (F < 0)."""
+    q = 4
+    eps_c = QVoter(complete(4), q=q, eps=0.1).analytic("critical_noise")
+    assert np.isclose(eps_c, 3 / 14)
+    xs = np.linspace(0.5, 1, 200_001)[1:-1]
+    for eps, ordered in ((0.7 * eps_c, True), (1.3 * eps_c, False)):
+        m = QVoter(complete(4), q=q, eps=eps)
+        d = 1e-6
+        slope = (m.analytic("mean_field_rhs", x=0.5 + d) - m.analytic("mean_field_rhs", x=0.5 - d)) / (2 * d)
+        assert (slope > 0) == ordered
+        F = m.analytic("mean_field_rhs", x=xs)
+        assert np.all(F > 0) if ordered else np.all(F < 0)
+        assert m.analytic("mean_field_rhs", x=1.0) == 0  # consensus is a fixed point
+
+
+def test_qvoter_sequential_without_noise_reaches_consensus():
+    g = StaticGraph.from_networkx(nx.erdos_renyi_graph(30, 0.25, seed=3))
+    m = QVoter(g, q=2, eps=0.0)
+    res = m.simulate(m.initial_state(fraction=0.5, rng=1), rng=2, n_steps=1500)
+    assert m.default_method == "sequential" and res.meta["method"] == "sequential"
+    assert res.final_state.min() == res.final_state.max()
+    with pytest.raises(ValueError):
+        QVoter(g, q=0, eps=0.1)

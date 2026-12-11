@@ -1,4 +1,4 @@
-"""Family A, compartmental contagion, on engine E1: SI, SIS, SIR, SIRS, SEIR.
+"""Family A, compartmental contagion, on engine E1: SI, SIS, SIR, SIRS, SEIR, SEIRS.
 
 Network convention shared by all models: a susceptible node ``i`` is infected
 by each infected in-neighbour ``j`` at rate ``beta * A[j, i]`` (so on an
@@ -34,6 +34,8 @@ class _MarkovEpidemic(Model):
     """Shared plumbing: build an E1 TransitionRule and dispatch to a scheme."""
 
     compartments: ClassVar[tuple[str, ...]]
+    #: The scheme ``simulate`` uses when no ``method`` is given (the model's standard form).
+    default_method: ClassVar[str] = "gillespie"
 
     def rule(self) -> E1.TransitionRule:
         raise NotImplementedError
@@ -50,20 +52,26 @@ class _MarkovEpidemic(Model):
         x[seed_mask(self.n, seeds=infected, count=count, fraction=fraction, rng=rng)] = 1
         return x
 
-    def simulate(self, state0, *, rng: RngLike, method: str = "gillespie",
+    def simulate(self, state0, *, rng: RngLike, method: str | None = None,
                  t_max: float = np.inf, t_eval=None, max_events: int = 10_000_000,
                  dt: float | None = None, n_steps: int | None = None,
                  record_states: bool = False) -> Result:
-        """Run the epidemic.
+        """Run the model. ``method`` defaults to the class's ``default_method``.
 
-        ``method="gillespie"`` (default; the model's standard continuous-time
-        form): exact stochastic simulation until ``t_max``, absorption or
-        ``max_events``; ``t_eval`` gives state snapshots.
+        ``method="gillespie"``: exact continuous-time stochastic simulation
+        until ``t_max``, absorption or ``max_events``; ``t_eval`` gives state
+        snapshots.
 
         ``method="synchronous"`` / ``"asynchronous"``: the exponential
         discretisation with step ``dt`` for ``n_steps`` steps.
+
+        ``method="sequential"``: random-sequential Monte Carlo, ``n_steps``
+        sweeps in which every node in turn (fresh random order each sweep)
+        takes each transition with probability equal to its rate (rates must
+        sum to at most 1). Time is counted in sweeps.
         """
         rule = self.rule()
+        method = self.default_method if method is None else method
         if method == "gillespie":
             if not (np.isfinite(t_max) or max_events < 10_000_000) and not self._can_absorb():
                 raise ValueError(f"{type(self).__name__} may never absorb; give t_max or max_events")
@@ -76,6 +84,12 @@ class _MarkovEpidemic(Model):
             scheme = E1.synchronous if method == "synchronous" else E1.asynchronous
             run = scheme(self.substrate, rule.discretize(dt), state0, rng=rng,
                          n_steps=n_steps, record_states=record_states)
+            times_states = run.times if record_states else None
+        elif method == "sequential":
+            if n_steps is None:
+                raise ValueError("the sequential method needs n_steps")
+            run = E1.asynchronous(self.substrate, rule.sequential(), state0, rng=rng,
+                                  n_steps=n_steps, record_states=record_states)
             times_states = run.times if record_states else None
         else:
             raise ValueError(f"unknown method {method!r}")
@@ -390,4 +404,70 @@ class SEIR(_MarkovEpidemic):
                 return i0
             s0 = 1.0 - i0
             return 1.0 - float(np.real(-lambertw(-R0 * s0 * np.exp(-R0), 0) / R0))
+        raise ValueError(f"unknown analytic quantity {quantity!r}")
+
+
+@implements("PM-006", engine="E1")
+class SEIRS(_MarkovEpidemic):
+    """SEIRS: SEIR with waning immunity.
+
+    Standard form (Pastor-Satorras et al. 2015, https://doi.org/10.1103/revmodphys.87.925):
+    states S=0, E=1, I=2, R=3; ``S -> E`` at rate ``beta * sum_j A[j, i] [x_j = I]``;
+    ``E -> I`` at rate ``sigma``; ``I -> R`` at rate ``gamma``; ``R -> S`` at
+    rate ``omega``. ``omega = 0`` is SEIR (PM-005).
+
+    Analytic (homogeneous mixing, ``k`` = mean weighted in-degree by default):
+
+    * ``"R0"`` - ``beta k / gamma``.
+    * ``"endemic_state"`` - ``(s*, e*, i*, r*)``: ``s* = gamma / (beta k)``
+      and, since the four flows balance (``beta k s i = sigma e = gamma i = omega r``),
+      ``i* = (1 - s*) / (1 + gamma/sigma + gamma/omega)``, ``e* = gamma i*/sigma``,
+      ``r* = gamma i*/omega``; the disease-free ``(1, 0, 0, 0)`` when
+      ``beta k <= gamma``. Needs ``sigma, omega > 0``.
+    * ``"mean_field"`` - ``(s, e, i, r)`` at times ``t`` from the mean-field
+      ODE (integrated on E4), from an initial infectious fraction ``i0``.
+    """
+
+    compartments = ("S", "E", "I", "R")
+    capabilities = frozenset({Capability.ANALYTIC})
+
+    def __init__(self, substrate, *, beta: float, sigma: float, gamma: float, omega: float):
+        super().__init__(substrate)
+        self._check_weights()
+        self.beta, self.sigma = _nonneg("beta", beta), _nonneg("sigma", sigma)
+        self.gamma, self.omega = _nonneg("gamma", gamma), _nonneg("omega", omega)
+        self.params = {"beta": self.beta, "sigma": self.sigma, "gamma": self.gamma, "omega": self.omega}
+
+    def rule(self) -> E1.TransitionRule:
+        return E1.TransitionRule(4, (E1.Induced(0, 1, 2, self.beta), E1.Spontaneous(1, 2, self.sigma),
+                                     E1.Spontaneous(2, 3, self.gamma), E1.Spontaneous(3, 0, self.omega)))
+
+    initial_state = SEIR.initial_state
+
+    def _can_absorb(self) -> bool:
+        return self.omega == 0 and self.gamma > 0 and self.sigma > 0
+
+    def analytic(self, quantity: str, *, t=None, i0: float | None = None, k: float | None = None):
+        bk = self.beta * self._mean_degree(k)
+        sg, g, w = self.sigma, self.gamma, self.omega
+        if quantity == "R0":
+            if g == 0:
+                raise ValueError("R0 needs gamma > 0")
+            return bk / g
+        if quantity == "endemic_state":
+            if sg == 0 or w == 0:
+                raise ValueError("the endemic state needs sigma > 0 and omega > 0")
+            if bk <= g:
+                return np.array([1.0, 0.0, 0.0, 0.0])
+            s = g / bk
+            i = (1 - s) / (1 + g / sg + g / w)
+            return np.array([s, g * i / sg, i, g * i / w])
+        if quantity == "mean_field":
+            if t is None or i0 is None:
+                raise ValueError("mean_field needs t and i0")
+
+            def rhs(_, y):
+                s, e, i, r = y
+                return np.array([-bk * s * i + w * r, bk * s * i - sg * e, sg * e - g * i, g * i - w * r])
+            return _mean_field(rhs, np.array([1 - i0, 0.0, i0, 0.0]), t)
         raise ValueError(f"unknown analytic quantity {quantity!r}")

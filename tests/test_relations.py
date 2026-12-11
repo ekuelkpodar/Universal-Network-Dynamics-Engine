@@ -21,8 +21,9 @@ from unde.core.events import EventHistory
 from unde.core.kernels import ExponentialKernel, PowerLawKernel
 from unde.models import (
     SIR, DeGroot, FriedkinJohnsen, Hawkes, HawkesN, IndependentCascade, LaplacianDiffusion,
-    LinearThreshold, RandomWalkWithRestart, SwingEquation, WattsCascade,
+    LinearThreshold, NoisyVoter, QVoter, RandomWalkWithRestart, SwingEquation, Voter, WattsCascade,
 )
+from unde.engines.e1_discrete import _inv_strength, neighbour_counts
 from unde.substrates import StaticGraph
 
 
@@ -380,3 +381,45 @@ def test_swing_equation_zero_inertia_limit_is_kuramoto(registry):
     ratios = np.array(errs[:-1]) / np.array(errs[1:])
     assert ratios[0] > 9 and abs(ratios[-1] - 10) < 0.5, (errs, ratios)
     assert errs[-1] < 5e-3
+
+
+# ------------------------------------------------- PM-109 / PM-105 generalize PM-045
+def _voter_test_graph():
+    rng = np.random.default_rng(41)
+    G = nx.gnp_random_graph(15, 0.3, seed=41, directed=True)
+    for u, v in G.edges:
+        G[u][v]["weight"] = rng.uniform(0.3, 2.0)
+    return StaticGraph.from_networkx(G)
+
+
+def _same_hazards(m1, m2, sub, normalize, seed):
+    """Total flip hazards of every node agree on random states."""
+    r1, r2 = m1.rule(), m2.rule()
+    inv = _inv_strength(sub, normalize)
+    idx = np.arange(sub.n_nodes)
+    for x in np.random.default_rng(seed).integers(0, 2, (25, sub.n_nodes)):
+        C = neighbour_counts(sub, x, 2)
+        np.testing.assert_allclose(r1.hazards(idx, x, C, inv).sum(axis=1),
+                                   r2.hazards(idx, x, C, inv).sum(axis=1), rtol=1e-13, atol=1e-15)
+
+
+@pytest.mark.parametrize("update", ["node", "link"])
+def test_noisy_voter_without_noise_is_voter(registry, update):
+    """PM-109 generalizes PM-045 (zero noise rate): identical hazards, and the
+    same seeded path, since the zero-rate noise transitions never fire."""
+    assert_relation(registry, "PM-109", "generalizes", "PM-045")
+    g = _voter_test_graph()
+    nv, v = NoisyVoter(g, noise_rate=0.0, update=update), Voter(g, update=update)
+    _same_hazards(nv, v, g, update == "node", 1)
+    x0 = v.initial_state(ones=[0, 3, 5, 9])
+    a, b = nv.simulate(x0, rng=7, t_max=50.0), v.simulate(x0, rng=7, t_max=50.0)
+    np.testing.assert_array_equal(a.final_state, b.final_state)
+    np.testing.assert_allclose(a.times, b.times)
+
+
+def test_qvoter_with_q1_is_voter(registry):
+    """PM-105 generalizes PM-045 (q = 1, no noise): f^1 + 0 is the fraction of
+    disagreeing in-neighbours, the node-update voter rate."""
+    assert_relation(registry, "PM-105", "generalizes", "PM-045")
+    g = _voter_test_graph()
+    _same_hazards(QVoter(g, q=1, eps=0.0), Voter(g, update="node"), g, True, 2)

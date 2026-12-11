@@ -44,7 +44,7 @@ Passing `None` raises an error, so every run can be reproduced.
 | `unde.registry` | Workbook loader: one frozen `ModelRecord` dataclass per row. Provides `get`, `filter(engine=, family=, wave=, status=, substrate=)`, and the Relations tab as `relations_graph()` (a `networkx.MultiDiGraph`). Every malformed row is reported in a single `RegistryError`. |
 | `unde.substrates` | `Substrate` interface (each accessor takes an optional time `t`) and `StaticGraph`, a weighted directed graph stored as scipy CSR with `A[i, j]` = weight of `i -> j`. `operators` builds Laplacians and row-normalised matrices. |
 | `unde.core` | `Model` base: `initial_state` and `simulate` are required; `fit`, `intervene` and `analytic` are optional and declared through `capabilities`. Models with no substrate kinds are population-level and take no substrate. `@implements("PM-xxx", engine="Ex")` checks the ID, engine, capabilities and substrate kinds against the workbook at import. `as_generator`/`spawn` handle RNG. `events.EventHistory` holds marked event times; `kernels` provides normalised memory kernels (exponential, power-law). |
-| `unde.engines` | `e1_discrete` (Gillespie, synchronous and asynchronous stepping), `e2_monotone` (frontier expansion for edge-trial and threshold rules), `e3_linear` (iterate, solve, `expm_multiply` propagation, stationary distribution), `e4_ode` (`solve_ivp` integration with events, map iteration, fixed points with Jacobian eigenvalues, map Lyapunov exponents, Itô SDEs by Euler–Maruyama or Milstein), `e5_point` (Ogata thinning, log-likelihood, time-rescaling and maximum likelihood for any `IntensityRule`, plus the generic `LinearExcitation` rule; and `event_queue`, an exact event-driven simulator for pulse-coupled units with per-arc delays, same-instant cascades, Poisson input and snapshots). Engines contain no model-specific logic. |
+| `unde.engines` | `e1_discrete` (Gillespie, synchronous and asynchronous stepping; transitions spontaneous, linear in neighbour counts, or any function of them; random-sequential Monte Carlo where per-update probability = rate; exact birth–death stationary laws and exit probabilities), `e2_monotone` (frontier expansion for edge-trial and threshold rules), `e3_linear` (iterate, solve, `expm_multiply` propagation, stationary distribution), `e4_ode` (`solve_ivp` integration with events, map iteration, fixed points with Jacobian eigenvalues, map Lyapunov exponents, Itô SDEs by Euler–Maruyama or Milstein), `e5_point` (Ogata thinning, log-likelihood, time-rescaling and maximum likelihood for any `IntensityRule`, plus the generic `LinearExcitation` rule; and `event_queue`, an exact event-driven simulator for pulse-coupled units with per-arc delays, same-instant cascades, Poisson input and snapshots). Engines contain no model-specific logic. |
 | `unde.models` | Model implementations. They build the engine's rule or operator and contain no numerical-method code. |
 
 ## Implemented models
@@ -56,6 +56,8 @@ Passing `None` raises an error, so every run can be reproduced.
 | PM-003 | SIR | E1 | Kermack–McKendrick 1927 (10.1098/rspa.1927.0118), constant-rate Markovian form | analytic: R0, final size (Lambert W) |
 | PM-004 | SIRS | E1 | Pastor-Satorras et al. 2015 | analytic: endemic state, mean-field ODE (on E4) |
 | PM-005 | SEIR | E1 | Pastor-Satorras et al. 2015 | analytic: R0, final size, early growth rate, mean-field ODE (on E4) |
+| PM-006 | SEIRS | E1 | Pastor-Satorras et al. 2015 | analytic: R0, endemic state, mean-field ODE (on E4) |
+| PM-008 | Maki–Thompson rumour | E1 | Maki–Thompson 1973; on networks Moreno et al. 2004 (10.1103/physreve.69.066130); undirected graphs | analytic: mean-field final ignorant fraction (Lambert W) |
 | PM-015 | Independent Cascade | E2 | Goldenberg et al. 2001 (10.1023/a:1011122126881); Kempe et al. 2003 | live-edge coupling |
 | PM-019 | Linear Threshold | E2 | Kempe et al. 2003 (10.1145/956750.956769); workbook cites Granovetter 1978 (10.1086/226707) | |
 | PM-020 | Watts Cascade | E2 | Watts 2002 (10.1073/pnas.082090499) | analytic: cascade condition, global-cascade probability |
@@ -65,7 +67,10 @@ Passing `None` raises an error, so every run can be reproduced.
 | PM-031 | Graph Laplacian diffusion | E3 | Masuda et al. 2017 (10.1016/j.physrep.2017.07.007) | analytic: stationary state |
 | PM-045 | Voter (node or link update) | E1 | Holley–Liggett 1975 (10.1214/aop/1176996306) | analytic: consensus probability (martingale weights), exact complete-graph consensus time |
 | PM-046 | DeGroot | E3 | DeGroot 1974 (10.1080/01621459.1974.10480137) | analytic: influence vector, consensus |
+| PM-051 | Ising / Glauber dynamics | E1 | Glauber 1963 (10.1063/1.1703954); continuous time or heat-bath sweeps, signed couplings | analytic: energy, exact Boltzmann law (N ≤ 20), Glauber's exact ring magnetisation |
 | PM-047 | Friedkin–Johnsen | E3 | Friedkin–Johnsen 1990 (10.1080/0022250x.1990.9990069) | analytic: equilibrium |
+| PM-105 | q-voter (with noise) | E1 (sequential MC by default) | Castellano, Muñoz, Pastor-Satorras 2009 (10.1103/physreve.80.041129); neighbours drawn with repetition | analytic: mean-field drift, critical noise `(q-1)/(2^q-2)`, exact complete-graph exit probability |
+| PM-109 | Noisy voter | E1 | Kirman 1993 (10.2307/2118498); workbook cites arXiv:2507.11521 | analytic: exact relaxation of `π·x`, exact complete-graph stationary law |
 | PM-058 | Kuramoto | E4 | Kuramoto 1975 (10.1007/BFb0013365), phase lag from Sakaguchi–Kuramoto 1986; workbook cites the Acebrón et al. 2005 review | analytic: critical coupling, steady r from the self-consistency equation |
 | PM-060 | Coupled map lattice | E4 | Kaneko 1984 (10.1143/ptp.72.480), on a graph with in-neighbour averaging | analytic: transverse exponents of synchrony |
 | PM-062 | Pulse-coupled oscillators | E5 (event queue) | Mirollo–Strogatz 1990 (10.1137/0150098) | analytic: two-oscillator firing map |
@@ -91,6 +96,11 @@ Each model is tested against a known result, not only for running without error:
 - **SEIR:** the final size equals Kermack–McKendrick. The early growth rate is the root of `(r+σ)(r+γ) = σβk`, and the latent stage is exactly exponential.
 - **Voter:** for both update rules, consensus probabilities match `π·x0` (degree-weighted or uniform) on undirected and weighted directed graphs. The complete-graph consensus time is exact, and a node that listens to no one decides the outcome.
 - **Friedkin–Johnsen:** converges to `(I-ΛW)^-1(I-Λ)u`.
+- **SEIRS:** the endemic state balances all four flows, and the mean field reaches it. With fast σ it gives SIRS; with ω = 0, SEIR (same seeded path). The time-averaged prevalence on K₅₀₀ matches `i*`.
+- **Maki–Thompson:** the λ = α mean field gives Sudbury's 0.2032. Complete-graph final sizes match the mean field for λ/α = 1 and 2; that test rejects a 10% error in λ/α. Only the initiating spreader stifles.
+- **Ising/Glauber:** rates are `1/(1+e^{2sH/T})`, and `T = 0` is the step rule. In both continuous time and heat-bath sweeps, the stationary law on a frustrated 5-node graph with field equals the exact Boltzmann law: per configuration, and in mean energy and magnetisation; in continuous time, mean energy rejects a 10% error in T. On a ring, magnetisation decays as Glauber's exact `m0·e^{-(1-tanh 2J/T)t}`.
+- **Noisy voter:** `E[π·x(t)]` relaxes exactly as `1/2 + (π·x0 − 1/2)e^{-2at}` (node and link update). The complete-graph stationary law matches the exact birth–death law.
+- **q-voter:** flip probability `f^q + ε(1 − f^q − g^q)`. Complete-graph exit probabilities are exact, and so is `k/N` at q = 1. The mean field changes stability at `ε_c`.
 - **SIS/SIR:** mean prevalence on a complete graph converges to the mean-field ODE as N grows. SIR's final size matches the Kermack–McKendrick equation within sampling error, and the seed's escape probability is exact.
 - **IC:** with p=1 it activates exactly the reachable set; with p=0, only the seeds.
 - **LT:** thresholds above 1 never spread, and activation probabilities on a path are exactly wᵈ.
@@ -132,13 +142,15 @@ Each model is tested against a known result, not only for running without error:
 - HawkesN → Hawkes as N→∞ (pathwise likelihood at rate 1/N, and cascade sizes)
 - HawkesN = SIR averaged over recoveries, with matching final sizes and mean-field trajectories against PM-003
 - swing equation → Kuramoto as inertia → 0 (first-order convergence)
+- noisy voter with zero noise = voter (identical hazards and seeded paths); q-voter with q = 1, ε = 0 = node-update voter
 
 ## Not built yet (deliberately)
 
 - Engines E6–E13: branching, load redistribution, flow optimisation, queueing, structural, fixed-point clearing, agent simulation and network equation solvers.
 - The other E5 models (marked, spatiotemporal, nonlinear Hawkes, ETAS, and so on). PM-121 Izhikevich is filed under E5 but has no closed-form time to threshold, so it does not fit `event_queue` as is. Inhibitory same-instant cascades are processed in firing order, so their outcome can depend on that order.
 - E4: delays, and the other 49 E4 models. PM-112 (stochastic) needs temporal/adaptive substrates.
-- The other 210 registry models, including the remaining wave-1 models on E1/E2/E3 (SEIRS, rumour models, Ising/Glauber, q-voter, noisy voter, and so on).
+- The other 205 registry models, including the remaining wave-1 models on E1/E2/E3 (SIHR rumour, majority-vote, Sznajd, zealot voter, Potts, logit response, and so on).
+- PM-007 Daley–Kendall: a spreader pair stifles both members at once, a pair transition that E1's one-node-at-a-time transitions can't express.
 - Temporal, multilayer, higher-order and adaptive substrates. The interface allows for them (time-parameterised accessors and per-model `substrate_kinds`), but none is implemented.
 - The `intervene` capability (no model declares it yet). `fit` exists for PM-094 and PM-146 only.
 - Loading the Aliases, Methods, Problems, Families-detail, Reclassified and Dashboard tabs into the library. They are reference only for now; the Families, Engines and Dropdown options tabs are used for validation.
