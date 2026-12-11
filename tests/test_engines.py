@@ -326,3 +326,61 @@ def test_async_weighted_counts_reach_exact_zero():
     C = E1.neighbour_counts(g, final, 2)
     other = 1 - final[0]
     assert np.all(C[:, other] == 0.0)
+
+
+# ------------------------------------------------- E1 count-dependent transitions
+def test_gillespie_dependent_rate_waiting_time():
+    """Node 3 has three in-neighbours in state 1; rate c1^2 = 9 means Exp(9) waiting."""
+    sub = StaticGraph.from_edges(4, [(0, 3), (1, 3), (2, 3)], directed=True)
+    rule = E1.TransitionRule(2, (E1.Dependent(0, 1, lambda c: c[:, 1] ** 2),))
+    waits = [E1.gillespie(sub, rule, np.array([1, 1, 1, 0]), rng=g).times[-1]
+             for g in np.random.default_rng(4).spawn(3000)]
+    assert stats.kstest(waits, "expon", args=(0, 1 / 9)).pvalue > 1e-3
+
+
+def test_dependent_rate_sees_normalized_counts_and_validates():
+    sub = StaticGraph(np.array([[0, 2.0], [0, 0]]), directed=True)
+    seen = []
+    rule = E1.TransitionRule(2, (E1.Dependent(0, 1, lambda c: seen.append(c.copy()) or np.ones(len(c))),),
+                             normalize=True)
+    E1.gillespie(sub, rule, np.array([1, 0]), rng=1)
+    np.testing.assert_allclose(seen[0], [[0.0, 1.0]])  # only node 1 is in state 0; it sees weight 2 / strength 2
+    bad = E1.TransitionRule(2, (E1.Dependent(0, 1, lambda c: -np.ones(len(c))),))
+    with pytest.raises(ValueError):
+        E1.gillespie(sub, bad, np.array([1, 0]), rng=1)
+    with pytest.raises(ValueError):
+        E1.TransitionRule(2, (E1.Dependent(0, 1, 3.0),))
+
+
+def test_sequential_rule_flip_probability_is_the_rate():
+    """One update per sweep with probability p: first flip is Geometric(p)."""
+    n, p = 4000, 0.3
+    rule = E1.TransitionRule(2, (E1.Spontaneous(1, 0, p),)).sequential()
+    run = E1.asynchronous(empty_graph(n), rule, np.ones(n, dtype=int), rng=5, n_steps=3)
+    for k in range(1, 4):
+        q = (1 - p) ** k
+        assert abs(run.counts[k, 1] / n - q) < 4 * np.sqrt(q * (1 - q) / n)
+    with pytest.raises(ValueError):
+        too_big = E1.TransitionRule(2, (E1.Spontaneous(1, 0, 0.7), E1.Spontaneous(1, 0, 0.6))).sequential()
+        E1.asynchronous(empty_graph(3), too_big, np.ones(3, dtype=int), rng=1, n_steps=1)
+
+
+def test_birth_death_stationary_solves_the_generator():
+    rng = np.random.default_rng(6)
+    K = 9
+    up, down = rng.uniform(0.1, 3, K), rng.uniform(0.1, 3, K)
+    pi = E1.birth_death_stationary(up, down)
+    Q = np.zeros((K + 1, K + 1))
+    Q[np.arange(K), np.arange(1, K + 1)] = up
+    Q[np.arange(1, K + 1), np.arange(K)] = down
+    Q -= np.diag(Q.sum(axis=1))
+    np.testing.assert_allclose(pi @ Q, 0, atol=1e-14)
+    assert np.isclose(pi.sum(), 1)
+    with pytest.raises(ValueError):
+        E1.birth_death_stationary([1.0, 0.0], [1.0, 1.0])
+
+
+def test_time_average_counts():
+    times = np.array([0.0, 1.0, 3.0])
+    counts = np.array([2, 0, 1])
+    np.testing.assert_allclose(E1.time_average_counts(times, counts, 0.5, 4.0, 3), [2 / 3.5, 1 / 3.5, 0.5 / 3.5])

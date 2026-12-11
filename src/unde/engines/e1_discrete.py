@@ -10,9 +10,10 @@ offers three update schemes:
 
 * :func:`gillespie` - exact continuous-time stochastic simulation (direct
   method) for a :class:`TransitionRule`: a set of spontaneous transitions
-  ``a -> b`` at a constant rate and neighbour-induced transitions
-  ``a -> b`` at ``rate * C[i, inducer]`` (optionally divided by the node's
-  weighted in-degree, for voter-type "fraction of neighbours" rules).
+  ``a -> b`` at a constant rate, neighbour-induced transitions
+  ``a -> b`` at ``rate * C[i, inducer]``, and count-dependent transitions
+  ``a -> b`` at any rate ``f(C[i, :])`` (all optionally using ``C`` divided by
+  the node's weighted in-degree, for "fraction of neighbours" rules).
 * :func:`synchronous` - discrete steps; every node updates simultaneously from
   the previous state.
 * :func:`asynchronous` - discrete steps; each step is one sweep that updates
@@ -23,7 +24,10 @@ The stepped schemes take any :class:`NodeUpdateRule`. A
 in a step of length ``dt`` a node with total hazard ``h`` changes state with
 probability ``1 - exp(-h dt)``, choosing the transition in proportion to its
 hazard. This is the standard exponential discretisation; it tends to the
-Gillespie process as ``dt -> 0``.
+Gillespie process as ``dt -> 0``. :meth:`TransitionRule.sequential` instead
+reads the hazards as per-update probabilities (they must sum to at most 1):
+with :func:`asynchronous` this is random-sequential Monte Carlo, e.g.
+heat-bath Glauber dynamics, with one sweep = one Monte Carlo step per node.
 
 No model-specific logic lives here: models supply the rule.
 """
@@ -31,7 +35,7 @@ No model-specific logic lives here: models supply the rule.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -60,6 +64,21 @@ class Induced:
     rate: float
 
 
+@dataclass(frozen=True)
+class Dependent:
+    """``source -> target`` at rate ``rate_fn(c)``, any function of the neighbour counts.
+
+    ``rate_fn`` takes an ``(m, n_states)`` array of rows ``C[i, :]`` (divided
+    by the weighted in-degree if the rule normalises) and returns ``m``
+    non-negative finite rates. It must depend on nothing else, so that a node's
+    rate only changes when it or an in-neighbour changes state.
+    """
+
+    source: int
+    target: int
+    rate_fn: Callable[[np.ndarray], np.ndarray]
+
+
 @runtime_checkable
 class NodeUpdateRule(Protocol):
     """A rule for the stepped schemes."""
@@ -74,14 +93,16 @@ class NodeUpdateRule(Protocol):
 
 @dataclass(frozen=True)
 class TransitionRule:
-    """Markovian transitions, spontaneous or linear in neighbour counts.
+    """Markovian transitions: spontaneous, linear in neighbour counts, or any
+    function of them.
 
-    If ``normalize`` is true, induced rates use ``C[i, k] / s_i`` where ``s_i``
-    is node ``i``'s weighted in-degree (nodes with ``s_i = 0`` get zero induced rate).
+    If ``normalize`` is true, induced and dependent rates use ``C[i, k] / s_i``
+    where ``s_i`` is node ``i``'s weighted in-degree (nodes with ``s_i = 0``
+    see all-zero counts, so their induced rates are zero).
     """
 
     n_states: int
-    transitions: tuple[Spontaneous | Induced, ...]
+    transitions: tuple[Spontaneous | Induced | Dependent, ...]
     normalize: bool = False
     _src: np.ndarray = field(init=False, repr=False, compare=False)
     _dst: np.ndarray = field(init=False, repr=False, compare=False)
@@ -99,13 +120,19 @@ class TransitionRule:
                 raise ValueError(f"{t} refers to a state outside 0..{self.n_states - 1}")
             if t.source == t.target:
                 raise ValueError(f"{t} does not change state")
+            if isinstance(t, Dependent):
+                if not callable(t.rate_fn):
+                    raise ValueError(f"{t} needs a callable rate_fn")
+                continue
             if not (np.isfinite(t.rate) and t.rate >= 0):
                 raise ValueError(f"{t} has an invalid rate")
         object.__setattr__(self, "_src", np.array([t.source for t in self.transitions]))
         object.__setattr__(self, "_dst", np.array([t.target for t in self.transitions]))
         object.__setattr__(self, "_ind", np.array(
-            [t.inducer if isinstance(t, Induced) else -1 for t in self.transitions]))
-        object.__setattr__(self, "_rate", np.array([float(t.rate) for t in self.transitions]))
+            [t.inducer if isinstance(t, Induced) else (-2 if isinstance(t, Dependent) else -1)
+             for t in self.transitions]))
+        object.__setattr__(self, "_rate", np.array(
+            [np.nan if isinstance(t, Dependent) else float(t.rate) for t in self.transitions]))
 
     def hazards(self, idx: np.ndarray, x: np.ndarray, C: np.ndarray, inv_strength: np.ndarray | None) -> np.ndarray:
         """``(len(idx), n_transitions)`` hazards of each transition at each node."""
@@ -115,8 +142,17 @@ class TransitionRule:
             on = s == self._src[k]
             if not on.any():
                 continue
-            if self._ind[k] < 0:
+            if self._ind[k] == -1:
                 H[on, k] = self._rate[k]
+            elif self._ind[k] == -2:
+                c = C[idx[on]]
+                if inv_strength is not None:
+                    c = c * inv_strength[idx[on], None]
+                h = np.asarray(self.transitions[k].rate_fn(c), dtype=float)
+                if h.shape != (int(on.sum()),) or not np.all(np.isfinite(h)) or np.any(h < 0):
+                    raise ValueError(f"rate_fn of {self.transitions[k]} must return "
+                                     "one finite non-negative rate per row")
+                H[on, k] = h
             else:
                 c = C[idx[on], self._ind[k]]
                 if inv_strength is not None:
@@ -126,6 +162,17 @@ class TransitionRule:
 
     def discretize(self, dt: float) -> "DiscretizedTransitions":
         return DiscretizedTransitions(self, dt)
+
+    def sequential(self) -> "SequentialTransitions":
+        """The hazards read as per-update probabilities (see :class:`SequentialTransitions`)."""
+        return SequentialTransitions(self)
+
+
+def _pick(H: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """For each row of non-negative weights (positive sum), a column with probability proportional to it."""
+    cum = np.cumsum(H, axis=1)
+    v = rng.random(H.shape[0]) * cum[:, -1]
+    return np.minimum((cum <= v[:, None]).sum(axis=1), H.shape[1] - 1)
 
 
 @dataclass(frozen=True)
@@ -151,12 +198,39 @@ class DiscretizedTransitions:
         u = rng.random(len(idx))
         moves = u < -np.expm1(-h * self.dt)
         if moves.any():
-            Hm = H[moves]
-            cum = np.cumsum(Hm, axis=1)
-            v = rng.random(moves.sum()) * cum[:, -1]
-            k = (cum <= v[:, None]).sum(axis=1)
-            k = np.minimum(k, Hm.shape[1] - 1)
-            new[moves] = self.rule._dst[k]
+            new[moves] = self.rule._dst[_pick(H[moves], rng)]
+        return new
+
+
+@dataclass(frozen=True)
+class SequentialTransitions:
+    """A :class:`TransitionRule` whose hazards are per-update probabilities.
+
+    An updated node takes transition ``k`` with probability ``H[k]`` and stays
+    put with probability ``1 - sum_k H[k]``; the hazards must sum to at most 1.
+    With :func:`asynchronous` this is random-sequential Monte Carlo (one
+    sweep = one attempted update per node), the usual discrete-time form of
+    heat-bath Glauber, q-voter and majority-vote dynamics. Its continuous-time
+    counterpart, each node updating at rate 1, is :func:`gillespie` on the
+    same rule.
+    """
+
+    rule: TransitionRule
+    inv_strength: np.ndarray | None = None
+
+    @property
+    def n_states(self) -> int:
+        return self.rule.n_states
+
+    def update(self, idx, x, C, rng):
+        H = self.rule.hazards(idx, x, C, self.inv_strength)
+        h = H.sum(axis=1)
+        if np.any(h > 1 + 1e-12):
+            raise ValueError("sequential transitions need hazards summing to at most 1 at every node")
+        new = x[idx].copy()
+        moves = rng.random(len(idx)) < h
+        if moves.any():
+            new[moves] = self.rule._dst[_pick(H[moves], rng)]
         return new
 
 
@@ -329,6 +403,8 @@ def _stepped(sub, rule, x0, rng, n_steps, dt, record_states, until_fixed_point, 
         raise ValueError(f"dt={dt} disagrees with the rule's step dt={rule_dt}")
     if isinstance(rule, DiscretizedTransitions) and rule.rule.normalize and rule.inv_strength is None:
         rule = DiscretizedTransitions(rule.rule, rule.dt, _inv_strength(sub, True))
+    if isinstance(rule, SequentialTransitions) and rule.rule.normalize and rule.inv_strength is None:
+        rule = SequentialTransitions(rule.rule, _inv_strength(sub, True))
     n = sub.n_nodes
     C = neighbour_counts(sub, x, K)
     Nc = _arc_counts(sub, x, K)
@@ -401,3 +477,50 @@ def sample_counts(times: np.ndarray, counts: np.ndarray, grid: np.ndarray) -> np
     """Piecewise-constant (right-continuous) value of an event trajectory on ``grid``."""
     pos = np.searchsorted(times, grid, side="right") - 1
     return counts[np.clip(pos, 0, len(times) - 1)]
+
+
+def birth_death_stationary(up: np.ndarray, down: np.ndarray) -> np.ndarray:
+    """Stationary distribution of a birth-death chain on ``0 .. K``.
+
+    ``up[k]`` is the rate ``k -> k+1`` (``k = 0 .. K-1``) and ``down[k]`` the
+    rate ``k+1 -> k``. By detailed balance ``pi[k+1] / pi[k] = up[k] / down[k]``;
+    computed in log space. All rates must be positive (an irreducible chain).
+    """
+    up, down = np.asarray(up, dtype=float), np.asarray(down, dtype=float)
+    if up.shape != down.shape or up.ndim != 1:
+        raise ValueError("up and down must be 1-d arrays of equal length")
+    if np.any(up <= 0) or np.any(down <= 0) or not (np.all(np.isfinite(up)) and np.all(np.isfinite(down))):
+        raise ValueError("birth-death rates must be positive and finite")
+    logp = np.concatenate([[0.0], np.cumsum(np.log(up) - np.log(down))])
+    p = np.exp(logp - logp.max())
+    return p / p.sum()
+
+
+def time_average_counts(times: np.ndarray, counts: np.ndarray, t_start: float, t_end: float,
+                        n_values: int) -> np.ndarray:
+    """Fraction of ``[t_start, t_end]`` an integer event trajectory spends at each value ``0 .. n_values-1``."""
+    times = np.asarray(times, dtype=float)
+    if not (t_end > t_start):
+        raise ValueError("need t_end > t_start")
+    edges = np.clip(np.append(times, np.inf), t_start, t_end)
+    dur = np.diff(edges)
+    return np.bincount(np.asarray(counts), weights=dur, minlength=n_values)[:n_values] / (t_end - t_start)
+
+
+def birth_death_exit_probability(up: np.ndarray, down: np.ndarray) -> np.ndarray:
+    """Probability of absorption at ``K`` (rather than 0) from each state ``0 .. K``
+    of a birth-death chain absorbed at both ends.
+
+    ``up[k-1]`` and ``down[k-1]`` are the rates ``k -> k+1`` and ``k -> k-1``
+    at the interior states ``k = 1 .. K-1`` (all positive). The classical
+    solution is ``P_k = sum_{j<k} rho_j / sum_{j<K} rho_j`` with
+    ``rho_j = prod_{i<=j} down_i / up_i``.
+    """
+    up, down = np.asarray(up, dtype=float), np.asarray(down, dtype=float)
+    if up.shape != down.shape or up.ndim != 1:
+        raise ValueError("up and down must be 1-d arrays of equal length")
+    if np.any(up <= 0) or np.any(down <= 0) or not (np.all(np.isfinite(up)) and np.all(np.isfinite(down))):
+        raise ValueError("interior birth-death rates must be positive and finite")
+    logrho = np.concatenate([[0.0], np.cumsum(np.log(down) - np.log(up))])
+    rho = np.exp(logrho - logrho.max())
+    return np.concatenate([[0.0], np.cumsum(rho)]) / rho.sum()
