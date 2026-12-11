@@ -7,6 +7,7 @@ from .compartmental import SEIR, SI, SIR, SIRS, SIS
 from .hawkes import Hawkes, HawkesN
 from .synchronization import ActiveRotators, CoupledMapLattice, Kuramoto, SwingEquation
 from .opinion import FriedkinJohnsen, Voter
+from .spiking import LIFNetwork, PulseCoupledOscillators
 from .linear import DeGroot, LaplacianDiffusion, RandomWalkWithRestart
 
 __all__ = [
@@ -14,4 +15,5 @@ __all__ = [
     "RandomWalkWithRestart", "LaplacianDiffusion", "DeGroot", "Hawkes", "HawkesN",
     "Bass", "Gompertz", "Kuramoto", "SwingEquation", "CoupledMapLattice",
     "Voter", "FriedkinJohnsen", "ActiveRotators",
+    "PulseCoupledOscillators", "LIFNetwork",
 ]

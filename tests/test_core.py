@@ -146,4 +146,4 @@ def test_global_registry_rejects_second_implementation():
     with pytest.raises(ModelBindingError, match="already implemented"):
         implements("PM-003", engine="E1")(type("OtherSIR", (_Toy,), {}))
     with pytest.raises(KeyError, match="no implementation"):
-        implementation("PM-004")
+        implementation("PM-006")  # SEIRS: not implemented

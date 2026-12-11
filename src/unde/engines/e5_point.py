@@ -25,12 +25,23 @@ with an optional piecewise-constant modulation ``m`` that may change only at
 events. It has an O(nnz(K)) recursion for the exponential kernel and a
 history-sum evaluation for any other kernel.
 
-The "event-queue" half of E5 (scheduled-event simulation for spiking models)
-is not built yet.
+The event-queue half, :func:`event_queue`, simulates networks of pulse-coupled
+units exactly (no time step). A model supplies :class:`PulseUnits`, units
+whose state evolves deterministically and exactly between events::
+
+    advance(i, dt)              evolve unit i by dt with no input
+    time_to_fire(i) -> float    time until unit i reaches threshold with no input (inf: never)
+    receive(i, w, t) -> bool    apply a pulse of weight w at time t; True if i reaches threshold now
+    fire(i, t)                  reset unit i after it spikes at time t
+    observe(i) -> float         an observable of unit i's current state (for snapshots)
+
+and the engine schedules threshold crossings, spike deliveries along arcs
+(with per-arc delays) and exogenous Poisson input in a priority queue.
 """
 
 from __future__ import annotations
 
+import heapq
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -332,3 +343,161 @@ def fit_mle(make_rule: Callable[[np.ndarray], IntensityRule], events: EventHisto
     return MLEResult(theta=th, names=tuple(names), loglik=-float(res.fun), se=se, cov=cov,
                      success=bool(res.success), message=str(res.message),
                      n_events=int(events.observed()[0].size))
+
+
+# =========================================================================== event queue
+@runtime_checkable
+class PulseUnits(Protocol):
+    n: int
+
+    def advance(self, i: int, dt: float) -> None: ...
+    def time_to_fire(self, i: int) -> float: ...
+    def receive(self, i: int, w: float, t: float) -> bool: ...
+    def fire(self, i: int, t: float) -> None: ...
+    def observe(self, i: int) -> float: ...
+
+
+@dataclass
+class SpikeRun:
+    times: np.ndarray             # spike times, non-decreasing
+    units: np.ndarray             # spiking unit of each spike
+    stop: str                     # "T" or "max_spikes"
+    t_end: float
+    final: np.ndarray             # unit observables at t_end
+    t_eval: np.ndarray | None
+    observed: np.ndarray | None   # (len(t_eval), n) unit observables at t_eval
+
+    def of(self, i: int) -> np.ndarray:
+        """Spike times of unit ``i``."""
+        return self.times[self.units == i]
+
+
+_OBSERVE, _FIRE, _DELIVER, _EXT = -1, 0, 1, 2  # same-time order: observe first
+
+
+def event_queue(units: PulseUnits, synapses, *, T: float, delays=0.0, rng: RngLike | None = None,
+                external_rate=0.0, external_weight=0.0, t_eval=None,
+                max_spikes: int = 10_000_000) -> SpikeRun:
+    """Exact event-driven simulation of pulse-coupled units on ``[0, T]``.
+
+    ``synapses`` is a sparse ``(n, n)`` matrix: a spike of ``i`` delivers a
+    pulse of weight ``synapses[i, j]`` to ``j`` after ``delays`` (a scalar or
+    an array aligned with the CSR ``data`` of ``synapses``). Zero-delay pulses
+    are delivered in the same instant, in firing order; a unit fires at most
+    once per instant (a unit that has fired at ``t`` is handed later pulses at
+    ``t`` like any other, and the model decides what they do). Each unit also
+    receives independent Poisson input at ``external_rate`` (scalar or per
+    unit) with weight ``external_weight``; this needs ``rng``.
+
+    ``t_eval`` gives times at which every unit's ``observe()`` is recorded
+    (after all events at earlier times, before events at exactly that time).
+    """
+    n = int(units.n)
+    S = sparse.csr_array(synapses, dtype=float)
+    if S.shape != (n, n):
+        raise ValueError(f"synapses must be ({n}, {n})")
+    d = np.broadcast_to(np.asarray(delays, dtype=float), S.data.shape).copy() if np.ndim(delays) == 0 \
+        else np.asarray(delays, dtype=float)
+    if d.shape != S.data.shape or np.any(d < 0) or not np.all(np.isfinite(d)):
+        raise ValueError("delays must be a non-negative scalar or one value per synapse")
+    if not (np.isfinite(T) and T > 0):
+        raise ValueError("T must be finite and positive")
+    ext = np.broadcast_to(np.asarray(external_rate, dtype=float), (n,)).copy()
+    if np.any(ext < 0) or not np.all(np.isfinite(ext)):
+        raise ValueError("external_rate must be finite and non-negative")
+    gen = as_generator(rng) if ext.any() else None
+
+    last = np.zeros(n)          # time each unit's state is current at
+    version = np.zeros(n, dtype=np.int64)
+    fired_at = np.full(n, -np.inf)
+    queue: list = []
+    seq = 0
+
+    def push(t, kind, i, payload=0.0, ver=0):
+        nonlocal seq
+        heapq.heappush(queue, (t, kind, seq, i, payload, ver))
+        seq += 1
+
+    def sync(i, t):
+        if t > last[i]:
+            units.advance(i, t - last[i])
+            last[i] = t
+
+    def predict(i):
+        version[i] += 1
+        tf = last[i] + units.time_to_fire(i)
+        if tf <= T:
+            push(tf, _FIRE, i, ver=version[i])
+
+    for i in range(n):
+        predict(i)
+        if ext[i] > 0:
+            push(gen.exponential(1.0 / ext[i]), _EXT, i)
+    t_eval = None if t_eval is None else np.asarray(t_eval, dtype=float)
+    if t_eval is not None:
+        if np.any(np.diff(t_eval) < 0) or (t_eval.size and (t_eval[0] < 0 or t_eval[-1] > T)):
+            raise ValueError("t_eval must be non-decreasing within [0, T]")
+        observed = np.empty((t_eval.size, n))
+        for k, te in enumerate(t_eval):
+            push(te, _OBSERVE, k)
+    spikes_t, spikes_i = [], []
+    stop = "T"
+
+    def spike(i, t):
+        """Unit i fires at t; deliver zero-delay pulses depth-first in firing order."""
+        pending = [i]
+        while pending:
+            j = pending.pop(0)
+            if fired_at[j] == t:
+                continue
+            fired_at[j] = t
+            spikes_t.append(t)
+            spikes_i.append(j)
+            units.fire(j, t)
+            lo, hi = S.indptr[j], S.indptr[j + 1]
+            for tgt, w, dl in zip(S.indices[lo:hi], S.data[lo:hi], d[lo:hi]):
+                if dl == 0:
+                    sync(tgt, t)
+                    if units.receive(tgt, w, t) and fired_at[tgt] != t:
+                        pending.append(tgt)
+                    else:
+                        predict(tgt)
+                elif t + dl <= T:
+                    push(t + dl, _DELIVER, int(tgt), w)
+            predict(j)
+
+    while queue:
+        t, kind, _, i, payload, ver = heapq.heappop(queue)
+        if t > T:
+            break
+        if kind == _OBSERVE:
+            for j in range(n):
+                sync(j, t)
+                observed[i, j] = units.observe(j)
+            continue
+        if kind == _FIRE:
+            if ver != version[i]:
+                continue  # stale prediction
+            sync(i, t)
+            spike(i, t)
+        else:
+            w = payload if kind == _DELIVER else float(external_weight)
+            if kind == _EXT:
+                push(t + gen.exponential(1.0 / ext[i]), _EXT, i)
+            sync(i, t)
+            if units.receive(i, w, t) and fired_at[i] != t:
+                spike(i, t)
+            else:
+                predict(i)
+        if len(spikes_t) >= max_spikes:
+            stop = "max_spikes"
+            break
+    t_end = T if stop == "T" else spikes_t[-1]
+    for j in range(n):
+        sync(j, t_end)
+    final = np.array([units.observe(j) for j in range(n)])
+    if t_eval is not None and stop != "T":
+        observed[t_eval > t_end] = np.nan
+    return SpikeRun(times=np.asarray(spikes_t), units=np.asarray(spikes_i, dtype=np.int64), stop=stop,
+                    t_end=t_end, final=final, t_eval=t_eval,
+                    observed=observed if t_eval is not None else None)
