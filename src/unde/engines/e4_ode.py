@@ -11,7 +11,10 @@ supplies:
   with the eigenvalues of the Jacobian there for linear stability;
 * :func:`jacobian_fd` - central finite-difference Jacobian;
 * :func:`map_lyapunov` - largest Lyapunov exponent of a map along an orbit,
-  from tangent-vector iteration with renormalisation.
+  from tangent-vector iteration with renormalisation;
+* :func:`integrate_sde` - Ito SDEs with diagonal noise,
+  ``dx_i = f_i(t, x) dt + g_i(t, x) dW_i``, by Euler-Maruyama (strong order
+  1/2, order 1 for additive noise; weak order 1) or Milstein (strong order 1).
 
 Integration failures raise; they are never returned as a silently truncated run.
 """
@@ -24,6 +27,8 @@ from typing import Callable, Sequence
 import numpy as np
 from scipy import integrate as _integrate
 from scipy import optimize as _optimize
+
+from ..core.rng import RngLike, as_generator
 
 Rhs = Callable[[float, np.ndarray], np.ndarray]
 Map = Callable[[np.ndarray], np.ndarray]
@@ -202,3 +207,87 @@ def map_lyapunov(f: Map, jvp: Callable[[np.ndarray, np.ndarray], np.ndarray], x0
         if k >= n_transient:
             total += np.log(nv)
     return total / n_steps
+
+
+# =========================================================================== SDEs
+@dataclass
+class SDERun:
+    t: np.ndarray                 # output times
+    x: np.ndarray                 # (len(t), n) states at t
+    n_steps: int
+    method: str
+
+
+def step_sizes(times, dt: float) -> np.ndarray:
+    """The fixed steps :func:`integrate_sde` takes: each output interval is
+    split into ``ceil(interval / dt)`` equal steps."""
+    times = np.asarray(times, dtype=float)
+    if times.ndim != 1 or times.size < 2 or not np.all(np.diff(times) > 0):
+        raise ValueError("times must be a strictly increasing array of length >= 2")
+    if not (np.isfinite(dt) and dt > 0):
+        raise ValueError("dt must be positive")
+    gaps = np.diff(times)
+    m = np.ceil(gaps / dt * (1 - 1e-12)).astype(int)
+    return np.repeat(gaps / m, m)
+
+
+def integrate_sde(drift: Rhs, diffusion, x0, times, *, dt: float, rng: RngLike | None = None,
+                  method: str = "euler", diffusion_derivative=None, increments=None) -> SDERun:
+    """Integrate the Ito SDE ``dx_i = drift_i(t, x) dt + g_i(t, x) dW_i`` with
+    independent Wiener processes ``W_i`` (diagonal noise).
+
+    ``diffusion`` is ``g``: a constant (scalar or per-component array;
+    additive noise) or a callable ``g(t, x)``. ``method="milstein"`` adds
+    ``(1/2) g_i (dg_i/dx_i) (dW_i^2 - h)`` and needs
+    ``diffusion_derivative(t, x)`` returning ``dg_i/dx_i`` (zero for additive
+    noise). Steps follow :func:`step_sizes`. Brownian increments are drawn
+    from ``rng``, or taken from ``increments`` (shape ``(n_steps, n)``, each
+    row ``N(0, h)``) so that several step sizes can share one path.
+    """
+    if method not in ("euler", "milstein"):
+        raise ValueError("method must be 'euler' or 'milstein'")
+    x = np.asarray(x0, dtype=float).copy()
+    if x.ndim != 1 or not np.all(np.isfinite(x)):
+        raise ValueError("x0 must be a finite one-dimensional array")
+    times = np.asarray(times, dtype=float)
+    h_all = step_sizes(times, dt)
+    n = x.size
+    if increments is None:
+        gen = as_generator(rng)
+        dW_all = None
+    else:
+        dW_all = np.asarray(increments, dtype=float)
+        if dW_all.shape != (h_all.size, n):
+            raise ValueError(f"increments must have shape {(h_all.size, n)}")
+    if callable(diffusion):
+        g_of = diffusion
+    else:
+        g_const = np.broadcast_to(np.asarray(diffusion, dtype=float), (n,)).copy()
+        g_of = lambda t, y: g_const  # noqa: E731
+    if method == "milstein" and diffusion_derivative is None:
+        if callable(diffusion):
+            raise ValueError("milstein needs diffusion_derivative for state-dependent noise")
+        diffusion_derivative = lambda t, y: np.zeros(n)  # noqa: E731
+
+    out = np.empty((times.size, n))
+    out[0] = x
+    gaps = np.diff(times)
+    per = np.ceil(gaps / dt * (1 - 1e-12)).astype(int)
+    k = 0
+    for j, m in enumerate(per):
+        h = gaps[j] / m
+        sq = np.sqrt(h)
+        for i in range(m):
+            t = times[j] + i * h
+            dW = dW_all[k] if dW_all is not None else gen.normal(0.0, sq, n)
+            with np.errstate(over="ignore", invalid="ignore"):
+                g = g_of(t, x)
+                x_new = x + np.asarray(drift(t, x)) * h + g * dW
+                if method == "milstein":
+                    x_new = x_new + 0.5 * g * np.asarray(diffusion_derivative(t, x)) * (dW * dW - h)
+            if not np.all(np.isfinite(x_new)):
+                raise IntegrationError(f"SDE solution became non-finite at t={t + h:.6g}")
+            x = x_new
+            k += 1
+        out[j + 1] = x
+    return SDERun(t=times, x=out, n_steps=k, method=method)

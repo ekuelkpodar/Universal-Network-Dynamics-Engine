@@ -101,3 +101,80 @@ def test_map_lyapunov_linear_and_chaotic():
     lam2 = E4.map_lyapunov(lambda x: 1 - 2 * x ** 2, lambda x, v: -4 * x * v, [0.1234], [1.0],
                            200_000, n_transient=100)
     assert abs(lam2 - np.log(2)) < 0.01
+
+
+# =========================================================================== SDEs
+def test_step_sizes_divide_intervals():
+    h = E4.step_sizes([0.0, 1.0, 1.25], 0.3)
+    np.testing.assert_allclose(h, [0.25] * 4 + [0.25])
+    assert E4.step_sizes([0.0, 1.0], 0.5).size == 2  # exact multiple: no extra step
+
+
+def test_sde_ornstein_uhlenbeck_moments():
+    """dX = -theta X dt + sigma dW, 20000 independent copies. Euler-Maruyama's
+    own variance recursion v' = (1 - theta h)^2 v + sigma^2 h holds exactly in
+    law; the continuum variance sigma^2/(2 theta)(1 - e^{-2 theta t}) is
+    approached as h -> 0."""
+    theta, sigma, x0, n = 1.5, 0.8, 2.0, 20_000
+    T = np.array([0.0, 0.5, 2.0])
+    for h, check_continuum in ((0.1, False), (0.002, True)):
+        run = E4.integrate_sde(lambda t, x: -theta * x, sigma, np.full(n, x0), T, dt=h, rng=1)
+        for j in (1, 2):
+            steps = int(round(T[j] / h))
+            m, v = x0 * (1 - theta * h) ** steps, 0.0
+            for _ in range(steps):
+                v = (1 - theta * h) ** 2 * v + sigma ** 2 * h
+            xs = run.x[j]
+            assert abs(xs.mean() - m) < 4 * np.sqrt(v / n)
+            assert abs(xs.var(ddof=1) - v) < 4 * v * np.sqrt(2 / (n - 1))
+            if check_continuum:
+                vc = sigma ** 2 / (2 * theta) * (1 - np.exp(-2 * theta * T[j]))
+                assert abs(v - vc) < 0.01 * vc
+
+
+def test_sde_strong_orders_on_geometric_brownian_motion():
+    """dX = mu X dt + s X dW has X_T = x0 exp((mu - s^2/2) T + s W_T).
+    On shared Brownian paths, E|X_T - exact| falls like h^{1/2} (Euler-Maruyama)
+    and like h (Milstein)."""
+    mu, s, x0, T, n = 0.5, 0.8, 1.0, 1.0, 4000
+    rng = np.random.default_rng(2)
+    fine = 2 ** -11
+    dW = rng.normal(0, np.sqrt(fine), (int(T / fine), n))
+    exact = x0 * np.exp((mu - s ** 2 / 2) * T + s * dW.sum(axis=0))
+    errs = {"euler": [], "milstein": []}
+    hs = [2 ** -k for k in (4, 5, 6, 7, 8)]
+    for h in hs:
+        r = int(round(h / fine))
+        inc = dW.reshape(-1, r, n).sum(axis=1)
+        for method in errs:
+            run = E4.integrate_sde(lambda t, x: mu * x, lambda t, x: s * x, np.full(n, x0), [0.0, T], dt=h,
+                                   method=method, increments=inc, diffusion_derivative=lambda t, x: np.full(n, s))
+            errs[method].append(np.abs(run.x[-1] - exact).mean())
+    slope = {k: np.polyfit(np.log(hs), np.log(v), 1)[0] for k, v in errs.items()}
+    assert abs(slope["euler"] - 0.5) < 0.15, slope
+    assert abs(slope["milstein"] - 1.0) < 0.15, slope
+
+
+def test_sde_weak_mean_of_gbm_is_exact_recursion():
+    """E[X_n] under Euler-Maruyama is exactly x0 (1 + mu h)^n for GBM."""
+    mu, s, n, h = 0.4, 0.5, 40_000, 0.05
+    run = E4.integrate_sde(lambda t, x: mu * x, lambda t, x: s * x, np.ones(n), [0.0, 1.0], dt=h, rng=3)
+    m = (1 + mu * h) ** 20
+    v = ((1 + mu * h) ** 2 + s ** 2 * h) ** 20 - m ** 2
+    assert abs(run.x[-1].mean() - m) < 4 * np.sqrt(v / n)
+
+
+def test_sde_zero_noise_is_euler_ode():
+    run = E4.integrate_sde(lambda t, x: -x, 0.0, [1.0], [0.0, 1.0], dt=1e-4, rng=0)
+    assert abs(run.x[-1, 0] - np.exp(-1)) < 1e-4
+
+
+def test_sde_validation():
+    with pytest.raises(TypeError):
+        E4.integrate_sde(lambda t, x: -x, 1.0, [1.0], [0.0, 1.0], dt=0.1)  # no rng
+    with pytest.raises(ValueError):
+        E4.integrate_sde(lambda t, x: -x, 1.0, [1.0], [0.0, 1.0], dt=0.1, increments=np.zeros((3, 1)))
+    with pytest.raises(ValueError):
+        E4.integrate_sde(lambda t, x: -x, lambda t, x: x, [1.0], [0.0, 1.0], dt=0.1, rng=0, method="milstein")
+    with pytest.raises(E4.IntegrationError):
+        E4.integrate_sde(lambda t, x: x ** 3, 0.0, [10.0], [0.0, 1.0], dt=0.1, rng=0)
