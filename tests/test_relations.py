@@ -21,7 +21,7 @@ from unde.core.events import EventHistory
 from unde.core.kernels import ExponentialKernel, PowerLawKernel
 from unde.models import (
     SIR, DeGroot, Hawkes, HawkesN, IndependentCascade, LaplacianDiffusion,
-    LinearThreshold, RandomWalkWithRestart, WattsCascade,
+    LinearThreshold, RandomWalkWithRestart, SwingEquation, WattsCascade,
 )
 from unde.substrates import StaticGraph
 
@@ -326,3 +326,31 @@ def test_hawkesn_matches_stochastic_sir_at_large_population(registry):
                            for g in spawn(45, R)])
     se = np.sqrt(finals.var(ddof=1) / R + sir_finals.var(ddof=1) / R)
     assert abs(finals.mean() - sir_finals.mean()) < 4 * se
+
+
+# =========================================================================== E4
+def test_swing_equation_zero_inertia_limit_is_kuramoto(registry):
+    """PM-117 generalizes PM-058 (zero-inertia limit): with M -> 0,
+    M theta'' + D theta' = P + K sum sin(...) becomes Kuramoto with
+    omega = P / D and coupling K / D. The trajectories converge at first
+    order in M (error ratio -> 10 per decade; measured 9.4, 9.9)."""
+    assert_relation(registry, "PM-117", "generalizes", "PM-058")
+    g = StaticGraph.from_networkx(nx.connected_watts_strogatz_graph(10, 4, 0.3, seed=1))
+    rng = np.random.default_rng(0)
+    P, D, K = rng.normal(size=10), 0.7, 1.5
+    th0 = rng.uniform(0, 2 * np.pi, 10)
+    t = np.linspace(0, 10, 201)
+    kur = SwingEquation(g, P=P, K=K, M=1.0, D=D).kuramoto_limit()
+    np.testing.assert_allclose(kur.omega, P / D)
+    assert np.isclose(kur.K, K / D) and kur.normalization == "none"
+    ref = kur.simulate(th0, times=t, rtol=1e-11, atol=1e-12).states
+    errs = []
+    for M in (1e-2, 1e-3, 1e-4):
+        sw = SwingEquation(g, P=P, K=K, M=M, D=D)
+        # start on the slow manifold to leading order (velocity = Kuramoto velocity)
+        res = sw.simulate(sw.initial_state(theta=th0, velocity=kur.rhs(0, th0)), times=t,
+                          method="Radau", rtol=1e-11, atol=1e-12)
+        errs.append(np.abs(res.states[:, :10] - ref).max())
+    ratios = np.array(errs[:-1]) / np.array(errs[1:])
+    assert ratios[0] > 9 and abs(ratios[-1] - 10) < 0.5, (errs, ratios)
+    assert errs[-1] < 5e-3
