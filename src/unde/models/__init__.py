@@ -13,7 +13,11 @@ from .spin import IsingGlauber, Potts
 from .spiking import LIFNetwork, PulseCoupledOscillators
 from .linear import Communicability, DeGroot, LaplacianDiffusion, RandomWalkWithRestart, SignedConsensus
 from .economics import InoperabilityIO, Leontief
-from .walks import MaximalEntropyRandomWalk, NonBacktrackingWalk, RandomWalk
+from .diffusion import AdvectionDiffusion, FractionalDiffusion, InsulatedHeatDiffusion, QuantumWalk
+from .walks import (
+    ContinuousTimeRandomWalk, ExtremeEventsOfWalkers, LevyWalk, MaximalEntropyRandomWalk, NonBacktrackingWalk,
+    RandomWalk,
+)
 
 __all__ = [
     "SI", "SIS", "SIR", "SIRS", "SEIR", "IndependentCascade", "LinearThreshold", "WattsCascade",
@@ -25,4 +29,6 @@ __all__ = [
     "ZealotVoter", "MajorityVote", "Potts", "LogitResponse",
     "RandomWalk", "MaximalEntropyRandomWalk", "NonBacktrackingWalk", "Communicability",
     "SignedConsensus", "Leontief", "InoperabilityIO",
+    "InsulatedHeatDiffusion", "AdvectionDiffusion", "FractionalDiffusion", "QuantumWalk",
+    "LevyWalk", "ContinuousTimeRandomWalk", "ExtremeEventsOfWalkers",
 ]

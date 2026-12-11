@@ -1,4 +1,5 @@
-"""PM-027 random walk, PM-166 maximal entropy random walk, PM-167 non-backtracking walk."""
+"""PM-027 random walk, PM-166 maximal entropy random walk, PM-167 non-backtracking walk,
+PM-030 Levy walk, PM-028 continuous-time random walk, PM-204 extreme events."""
 
 import itertools
 
@@ -6,7 +7,12 @@ import networkx as nx
 import numpy as np
 import pytest
 
-from unde.models import MaximalEntropyRandomWalk, NonBacktrackingWalk, RandomWalk
+from scipy import linalg, stats
+
+from unde.models import (
+    ContinuousTimeRandomWalk, ExtremeEventsOfWalkers, LevyWalk, MaximalEntropyRandomWalk, NonBacktrackingWalk,
+    RandomWalk,
+)
 from unde.substrates import StaticGraph
 
 
@@ -156,3 +162,73 @@ def test_nbrw_stationary_is_uniform_on_arcs():
     start = mb.initial_state(arcs=[[0, 1]] * 30_000)
     res = mb.simulate(start, n_steps=200, rng=8)
     assert_empirical(res.final_state, deg / deg.sum(), gb.n_nodes)
+
+
+# =========================================================================== PM-030
+def test_levy_walk_limits_and_stationary_law():
+    g = lollipop()
+    n = g.n_nodes
+    srw = RandomWalk(g).transition_matrix().toarray()
+    np.testing.assert_allclose(LevyWalk(g, alpha=80.0).transition_matrix().toarray(), srw, atol=1e-15)
+    np.testing.assert_allclose(LevyWalk(g, alpha=0.0).transition_matrix().toarray(),
+                               (np.ones((n, n)) - np.eye(n)) / (n - 1), atol=1e-15)
+    m = LevyWalk(g, alpha=1.5)
+    d = np.asarray(nx.floyd_warshall_numpy(nx.lollipop_graph(5, 4)))
+    P = m.transition_matrix().toarray()
+    i, j, k = 0, 8, 5
+    assert np.isclose(P[i, j] / P[i, k], (d[i, j] / d[i, k]) ** -1.5)
+    pi = m.analytic("stationary")
+    np.testing.assert_allclose(pi @ P, pi, atol=1e-14)
+    res = m.simulate(m.initial_state(distribution=pi, n_walkers=40_000, rng=9), n_steps=3, rng=10)
+    assert_empirical(res.final_state, pi, n)
+    # long-range hops shorten the trip down the tail
+    tgt = n - 1
+    assert m.analytic("hitting_time", target=tgt)[0] < RandomWalk(g).analytic("hitting_time", target=tgt)[0]
+
+
+# =========================================================================== PM-028
+def test_ctrw_with_exponential_waiting_is_the_markov_walk():
+    g = weighted_digraph()
+    m = ContinuousTimeRandomWalk(g)
+    P = m.transition_matrix().toarray()
+    x0 = np.eye(g.n_nodes)[0]
+    for t in (0.4, 2.5):
+        np.testing.assert_allclose(m.analytic("distribution", x0=x0, t=t)[0], linalg.expm(t * (P.T - np.eye(len(P)))) @ x0,
+                                   atol=1e-13)
+
+
+def test_ctrw_gamma_waiting_samples_match_the_exact_law():
+    g = lollipop()
+    m = ContinuousTimeRandomWalk(g, waiting=stats.gamma(2.0, scale=0.5))
+    t = np.array([0.7, 3.0])
+    W = 40_000
+    res = m.simulate(m.initial_state(node=0, n_walkers=W), times=t, rng=11)
+    dist = m.analytic("distribution", x0=np.eye(g.n_nodes)[0], t=t)
+    for k in range(2):
+        assert_empirical(res.states[k], dist[k], g.n_nodes)
+    pn = m.jump_count_law(3.0)
+    mean_jumps = pn @ np.arange(pn.size)
+    nj = res.meta["n_jumps"][1]
+    assert abs(nj.mean() - mean_jumps) < 4 * nj.std(ddof=1) / np.sqrt(W)
+    assert np.isclose(m.jump_count_law(0.7)[0], stats.gamma(2.0, scale=0.5).sf(0.7))
+    with pytest.raises(ValueError):
+        ContinuousTimeRandomWalk(g, waiting=stats.lognorm(1.0)).jump_count_law(1.0)
+
+
+# =========================================================================== PM-204
+def test_extreme_events_frequency_matches_binomial_tail():
+    g = StaticGraph.from_networkx(nx.lollipop_graph(4, 3))
+    m = ExtremeEventsOfWalkers(g, laziness=0.3)
+    W, mth = 25, 1.5
+    p_ext = m.analytic("extreme_probability", n_walkers=W, m=mth)
+    deg = g.out_degree()
+    np.testing.assert_allclose(m.analytic("mean_load", n_walkers=W), W * deg / deg.sum())
+    q = m.analytic("threshold", n_walkers=W, m=mth)
+    np.testing.assert_allclose(p_ext, stats.binom.sf(np.floor(q), W, deg / deg.sum()))
+    pi = m.analytic("stationary")
+    res = m.simulate(m.initial_state(distribution=pi, n_walkers=W, rng=12), n_steps=60_000, rng=13, m=mth)
+    ext = res["extreme"][1:]
+    b = np.array([x.mean(axis=0) for x in np.array_split(ext, 30)])
+    se = b.std(axis=0, ddof=1) / np.sqrt(30)
+    assert np.all(np.abs(b.mean(axis=0) - p_ext) < 4.5 * se + 2e-3)
+    np.testing.assert_array_equal(res["load"].sum(axis=1), W)

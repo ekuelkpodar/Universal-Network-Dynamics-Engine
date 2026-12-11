@@ -88,14 +88,18 @@ def solve(M, b, *, alpha: float = 1.0) -> np.ndarray:
 
 
 def propagate(G, x0, times) -> np.ndarray:
-    """``x(t) = expm(t G) x0`` for each ``t`` in ``times``; shape ``(len(times), n)``."""
-    G = sparse.csc_array(G, dtype=float)
-    x0 = np.asarray(x0, dtype=float)
+    """``x(t) = expm(t G) x0`` for each ``t`` in ``times``; shape ``(len(times), n)``.
+
+    Real unless ``G`` or ``x0`` is complex (e.g. ``G = -i H`` for unitary evolution)."""
+    G = sparse.csc_array(G)
+    x0 = np.asarray(x0)
+    dtype = np.result_type(G.dtype, x0.dtype, float)
+    G, x0 = sparse.csc_array(G, dtype=dtype), x0.astype(dtype)
     times = np.asarray(times, dtype=float)
     if times.ndim != 1 or np.any(times < 0):
         raise ValueError("times must be a 1-D array of non-negative values")
     order = np.argsort(times, kind="stable")
-    out = np.empty((times.size, x0.size))
+    out = np.empty((times.size, x0.size), dtype=dtype)
     x, t_prev = x0, 0.0
     for idx in order:
         dt = times[idx] - t_prev

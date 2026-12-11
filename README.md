@@ -44,7 +44,7 @@ Passing `None` raises an error, so every run can be reproduced.
 | `unde.registry` | Workbook loader: one frozen `ModelRecord` dataclass per row. Provides `get`, `filter(engine=, family=, wave=, status=, substrate=)`, and the Relations tab as `relations_graph()` (a `networkx.MultiDiGraph`). Every malformed row is reported in a single `RegistryError`. |
 | `unde.substrates` | `Substrate` interface (each accessor takes an optional time `t`) and `StaticGraph`, a weighted directed graph stored as scipy CSR with `A[i, j]` = weight of `i -> j`. `operators` builds Laplacians and row-normalised matrices. |
 | `unde.core` | `Model` base: `initial_state` and `simulate` are required; `fit`, `intervene` and `analytic` are optional and declared through `capabilities`. Models with no substrate kinds are population-level and take no substrate. `@implements("PM-xxx", engine="Ex")` checks the ID, engine, capabilities and substrate kinds against the workbook at import. `as_generator`/`spawn` handle RNG. `events.EventHistory` holds marked event times; `kernels` provides normalised memory kernels (exponential, power-law). |
-| `unde.engines` | `e1_discrete` (Gillespie, synchronous and asynchronous stepping; transitions spontaneous, linear in neighbour counts, or any function of them; random-sequential Monte Carlo where per-update probability = rate; exact birth–death stationary laws and exit probabilities), `e2_monotone` (frontier expansion for edge-trial and threshold rules), `e3_linear` (iterate, solve, `expm_multiply` propagation, stationary distribution, vectorised sampling of Markov-chain paths), `e4_ode` (`solve_ivp` integration with events, map iteration, fixed points with Jacobian eigenvalues, map Lyapunov exponents, Itô SDEs by Euler–Maruyama or Milstein), `e5_point` (Ogata thinning, log-likelihood, time-rescaling and maximum likelihood for any `IntensityRule`, plus the generic `LinearExcitation` rule; and `event_queue`, an exact event-driven simulator for pulse-coupled units with per-arc delays, same-instant cascades, Poisson input and snapshots). Engines contain no model-specific logic. |
+| `unde.engines` | `e1_discrete` (Gillespie, synchronous and asynchronous stepping; transitions spontaneous, linear in neighbour counts, or any function of them; random-sequential Monte Carlo where per-update probability = rate; exact birth–death stationary laws and exit probabilities), `e2_monotone` (frontier expansion for edge-trial and threshold rules), `e3_linear` (iterate, solve, `expm_multiply` propagation (real or complex), stationary distribution, vectorised sampling of Markov-chain paths), `e4_ode` (`solve_ivp` integration with events, map iteration, fixed points with Jacobian eigenvalues, map Lyapunov exponents, Itô SDEs by Euler–Maruyama or Milstein), `e5_point` (Ogata thinning, log-likelihood, time-rescaling and maximum likelihood for any `IntensityRule`, plus the generic `LinearExcitation` rule; and `event_queue`, an exact event-driven simulator for pulse-coupled units with per-arc delays, same-instant cascades, Poisson input and snapshots). Engines contain no model-specific logic. |
 | `unde.models` | Model implementations. They build the engine's rule or operator and contain no numerical-method code. |
 
 ## Implemented models
@@ -64,14 +64,21 @@ Passing `None` raises an error, so every run can be reproduced.
 | PM-024 | Bass diffusion | E4 | Bass 1969 (10.1287/mnsc.15.5.215); population-level | analytic: exact N(t) from any N0, peak time, peak rate |
 | PM-026 | Gompertz | E4 | `a·exp(-b·e^(-ct))`, Winsor 1932 (10.1073/pnas.18.1.1); workbook cites Gompertz 1825 (10.1098/rstl.1825.0026) | analytic: exact curve, inflection |
 | PM-027 | Random walk | E3 | Masuda et al. 2017 (10.1016/j.physrep.2017.07.007); weighted, optional laziness, absorbing dangling nodes | analytic: exact distribution, stationary law, Kac return times, hitting times |
+| PM-028 | Continuous-time random walk | E3 | Montroll–Weiss 1965 (10.1063/1.1704269); any `scipy.stats` waiting time | analytic: exact distribution and jump-count law for exponential/gamma waiting |
 | PM-029 | Random Walk with Restart | E3 | Tong et al. 2006 (10.1109/icdm.2006.70) | analytic: stationary scores |
 | PM-031 | Graph Laplacian diffusion | E3 | Masuda et al. 2017 (10.1016/j.physrep.2017.07.007) | analytic: stationary state |
 | PM-092 | Leontief input–output | E3 | Leontief 1936 (10.2307/1927837); supplier → buyer arcs | analytic: output, Leontief inverse, output multipliers |
 | PM-110 | Signed consensus | E3 | Altafini 2013 (10.1109/tac.2012.2224251) | analytic: structural-balance gauge, bipartite-consensus limit |
 | PM-139 | Inoperability input–output | E3 | Haimes–Jiang 2001 (10.1061/(asce)1076-0342(2001)7:1(1)); built from a Leontief economy | analytic: inoperability |
+| PM-147 | Insulated heat diffusion | E3 | Vandin–Upfal–Raphael 2011 (10.1089/cmb.2010.0265), the HotNet influence | analytic: equilibrium, influence matrix `γ(L+γI)^-1` |
+| PM-148 | Continuous-time quantum walk | E3 (complex) | Mülken–Blumen 2011 (10.1016/j.physrep.2011.01.002); `H = L` or `A` | analytic: transition probabilities, long-time average, complete-graph return probability |
 | PM-166 | Maximal entropy random walk | E3 | Burda et al. 2009 (10.1103/physrevlett.102.160602) | analytic: exact distribution, stationary `ψ²`, entropy rate `ln λ` |
 | PM-167 | Non-backtracking random walk | E3 | Alon et al. 2007 (10.1142/s0219199707002551); chain on arcs, back-steps only at dead ends | analytic: arc and node stationary laws, Ihara–Bass spectrum on regular graphs |
+| PM-204 | Extreme events of random walkers | E3 | Kishore–Santhanam–Amritkar 2011 (10.1103/physrevlett.106.188701) | analytic: binomial load moments, thresholds, extreme-event probabilities |
 | PM-169 | Communicability | E3 | Estrada–Hatano 2008 (10.1103/physreve.77.036111) | analytic: matrix `expm(βA)`, subgraph centrality, complete-graph closed form |
+| PM-030 | Lévy random walk | E3 | Riascos–Mateos 2012 (10.1103/physreve.86.056110); hops `∝ d^-α` | analytic: as random walk, closed-form stationary law |
+| PM-033 | Fractional diffusion | E3 | Riascos–Mateos 2014 (10.1103/physreve.90.032809); dense eigendecomposition | analytic: `L^g`, fractional degree, fractional walk matrix, stationary state |
+| PM-034 | Advection–diffusion | E3 | Chapman–Mesbahi 2011 (10.1109/cdc.2011.6161471) | analytic: stationary state |
 | PM-045 | Voter (node or link update) | E1 | Holley–Liggett 1975 (10.1214/aop/1176996306) | analytic: consensus probability (martingale weights), exact complete-graph consensus time |
 | PM-046 | DeGroot | E3 | DeGroot 1974 (10.1080/01621459.1974.10480137) | analytic: influence vector, consensus |
 | PM-051 | Ising / Glauber dynamics | E1 | Glauber 1963 (10.1063/1.1703954); continuous time or heat-bath sweeps, signed couplings | analytic: energy, exact Boltzmann law (N ≤ 20), Glauber's exact ring magnetisation |
@@ -128,6 +135,13 @@ Each model is tested against a known result, not only for running without error:
 - **Non-backtracking walk:** sampled paths backtrack only at the dead end. The transition spectrum matches Ihara–Bass on a 3-regular graph, and the second eigenvalue modulus is below the simple walk's. Arc law is uniform; node law `deg/2m` (also sampled).
 - **Communicability:** equals the series `Σ βᵏAᵏ/k!` and the complete-graph closed form. `simulate` gives the rows.
 - **Signed consensus:** a balanced graph reaches `(σ·x0/n)σ` while conserving `σ·x`; an unbalanced one decays to 0.
+- **Insulated heat diffusion:** the transient is exact (`x* + e^{-Mt}(x0 − x*)`). Influence columns are the absorption law of a killed walk (Monte Carlo), and on a regular graph it equals RWR with restart `γ/(k+γ)`.
+- **Advection–diffusion:** pure advection is the diffusion-form Laplacian. On a directed cycle it is an exact Poisson rotation. Mass is conserved, and circulations have a uniform stationary state for every D.
+- **Fractional diffusion:** g = 1 equals Laplacian diffusion. `L^g` couples every pair on a path, has zero row sums and the exact ring fractional degree; the fractional walk is stochastic.
+- **Quantum walk:** evolution is unitary and matches the spectral form. The complete-graph return probability is exact, and long-time averages match the eigenspace formula.
+- **Lévy walk:** α → ∞ gives the simple walk, α = 0 uniform hops, hop ratios `(d_ij/d_ik)^-α`. Samples follow the closed-form stationary law, and long-range hops shorten hitting times.
+- **CTRW:** exponential waiting equals `expm(t(Pᵀ − I))`. With gamma waiting, sampled positions and jump counts match the exact law; changing the shape to 2.2 at the same mean is rejected.
+- **Extreme events:** load moments and the binomial tail. The extreme-event frequency per node matches it; a 10% error in p is rejected.
 - **Leontief / IIM:** output equals the Leontief inverse times demand and satisfies `x = Ax + d`. Multiplier rounds are Neumann partial sums, unproductive economies are rejected, and the inoperability solution and iteration agree.
 
 - **Hawkes:**
@@ -175,7 +189,7 @@ Each model is tested against a known result, not only for running without error:
 - Engines E6–E13: branching, load redistribution, flow optimisation, queueing, structural, fixed-point clearing, agent simulation and network equation solvers.
 - The other E5 models (marked, spatiotemporal, nonlinear Hawkes, ETAS, and so on). PM-121 Izhikevich is filed under E5 but has no closed-form time to threshold, so it does not fit `event_queue` as is. Inhibitory same-instant cascades are processed in firing order, so their outcome can depend on that order.
 - E4: delays, and the other 49 E4 models. PM-112 (stochastic) needs temporal/adaptive substrates.
-- The other 194 registry models, including the remaining wave-1 models on E1/E2/E3 (Axelrod, Hopfield, Kinouchi–Copelli, forest fire, elementary CA, advection–diffusion, quantum walk, and so on).
+- The other 187 registry models, including the remaining wave-1 models on E1/E2/E3 (Axelrod, Hopfield, Kinouchi–Copelli, forest fire, elementary CA, production networks, and so on).
 - PM-106 Sznajd and PM-107 majority rule: an agreeing pair or a group changes several nodes at once, which E1 can't express (like Daley–Kendall).
 - PM-009 SIHR rumour: the exact transitions of Zhao et al. 2012 (ignorant-to-stifler route, hibernator rates) still need checking against the paper.
 - PM-007 Daley–Kendall: a spreader pair stifles both members at once, a pair transition that E1's one-node-at-a-time transitions can't express.
