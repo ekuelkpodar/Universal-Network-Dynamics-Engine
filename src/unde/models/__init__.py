@@ -5,10 +5,11 @@ from .adoption import Bass, Gompertz
 from .cascade import IndependentCascade, LinearThreshold, WattsCascade
 from .compartmental import SIR, SIS
 from .hawkes import Hawkes, HawkesN
+from .synchronization import CoupledMapLattice, Kuramoto, SwingEquation
 from .linear import DeGroot, LaplacianDiffusion, RandomWalkWithRestart
 
 __all__ = [
     "SIS", "SIR", "IndependentCascade", "LinearThreshold", "WattsCascade",
     "RandomWalkWithRestart", "LaplacianDiffusion", "DeGroot", "Hawkes", "HawkesN",
-    "Bass", "Gompertz",
+    "Bass", "Gompertz", "Kuramoto", "SwingEquation", "CoupledMapLattice",
 ]
