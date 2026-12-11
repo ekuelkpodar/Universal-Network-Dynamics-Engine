@@ -11,7 +11,9 @@ from .opinion import FriedkinJohnsen, MajorityVote, NoisyVoter, QVoter, Voter, Z
 from .rumour import MakiThompson
 from .spin import IsingGlauber, Potts
 from .spiking import LIFNetwork, PulseCoupledOscillators
-from .linear import DeGroot, LaplacianDiffusion, RandomWalkWithRestart
+from .linear import Communicability, DeGroot, LaplacianDiffusion, RandomWalkWithRestart, SignedConsensus
+from .economics import InoperabilityIO, Leontief
+from .walks import MaximalEntropyRandomWalk, NonBacktrackingWalk, RandomWalk
 
 __all__ = [
     "SI", "SIS", "SIR", "SIRS", "SEIR", "IndependentCascade", "LinearThreshold", "WattsCascade",
@@ -21,4 +23,6 @@ __all__ = [
     "PulseCoupledOscillators", "LIFNetwork",
     "SEIRS", "NoisyVoter", "QVoter", "MakiThompson", "IsingGlauber",
     "ZealotVoter", "MajorityVote", "Potts", "LogitResponse",
+    "RandomWalk", "MaximalEntropyRandomWalk", "NonBacktrackingWalk", "Communicability",
+    "SignedConsensus", "Leontief", "InoperabilityIO",
 ]

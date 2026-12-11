@@ -1,10 +1,12 @@
 """Linear dynamics on engine E3: random walk with restart (family D),
-Laplacian diffusion (family E) and DeGroot averaging (family H)."""
+Laplacian diffusion (family E), DeGroot averaging and signed consensus
+(family H), and communicability."""
 
 from __future__ import annotations
 
 import numpy as np
 from scipy import sparse
+from scipy.sparse import csgraph
 
 from ..core.binding import implements
 from ..core.model import Capability, Model, Result
@@ -259,4 +261,155 @@ class DeGroot(Model):
             if x0 is None:
                 raise ValueError("consensus needs x0")
             return float(E3.stationary_distribution(self.W) @ np.asarray(x0, dtype=float))
+        raise ValueError(f"unknown analytic quantity {quantity!r}")
+
+
+# =========================================================================== communicability
+@implements("PM-169", engine="E3")
+class Communicability(Model):
+    """Communicability: walks of every length, weighted ``beta^k / k!``.
+
+    Standard form (Estrada & Hatano, "Communicability in complex networks",
+    Phys. Rev. E 77, 036111 (2008), https://doi.org/10.1103/physreve.77.036111)::
+
+        G(beta) = sum_k beta^k A^k / k! = expm(beta A)
+
+    ``G[p, q]`` counts (weighted) walks from ``p`` to ``q``, longer walks
+    damped by ``1/k!``; ``beta`` is an inverse temperature. ``simulate``
+    takes indicator columns ``X`` (from ``initial_state``); column ``k`` of
+    the result is row ``p_k`` of ``G``, the walks out of source ``p_k``,
+    computed with ``expm_multiply`` on E3 (a propagation to "time" ``beta``
+    under generator ``A^T``).
+
+    Analytic:
+
+    * ``"matrix"`` - dense ``G`` (from the eigendecomposition on undirected
+      graphs, else ``scipy.linalg.expm``; ``N <= 3000``).
+    * ``"subgraph_centrality"`` - the diagonal ``G[p, p]``.
+    * ``"complete_graph"`` - closed form on ``K_n`` (unweighted):
+      ``G_pp = (e^{beta(n-1)} + (n-1) e^{-beta}) / n``,
+      ``G_pq = (e^{beta(n-1)} - e^{-beta}) / n``; returns ``(G_pp, G_pq)``.
+    """
+
+    capabilities = frozenset({Capability.ANALYTIC})
+
+    def __init__(self, substrate, *, beta: float = 1.0):
+        super().__init__(substrate)
+        if not (np.isfinite(beta) and beta >= 0):
+            raise ValueError("beta must be finite and non-negative")
+        self.beta = float(beta)
+        self.params = {"beta": self.beta}
+
+    def initial_state(self, *, nodes) -> np.ndarray:
+        """Indicator columns ``e_p`` for each source ``p``: shape ``(N, len(nodes))``."""
+        idx = np.asarray(nodes, dtype=np.int64).ravel()
+        X = np.zeros((self.n, idx.size))
+        X[idx, np.arange(idx.size)] = 1.0
+        return X
+
+    def simulate(self, state0) -> Result:
+        X = np.asarray(state0, dtype=float)
+        cols = X.reshape(self.n, -1)
+        A = sparse.csr_array(self.substrate.adjacency_transpose())  # expm(beta A^T) e_p = row p of G
+        out = np.column_stack([E3.propagate(A, cols[:, k], [self.beta])[0] for k in range(cols.shape[1])])
+        return Result(final_state=out.reshape(X.shape), meta={"params": self.params})
+
+    def analytic(self, quantity: str):
+        if quantity in ("matrix", "subgraph_centrality"):
+            if self.n > 3000:
+                raise ValueError("the dense communicability matrix is limited to N <= 3000")
+            A = self.substrate.adjacency().toarray()
+            if np.array_equal(A, A.T):
+                w, V = np.linalg.eigh(A)
+                G = (V * np.exp(self.beta * w)) @ V.T
+            else:
+                from scipy.linalg import expm
+                G = expm(self.beta * A)
+            return G if quantity == "matrix" else np.diag(G).copy()
+        if quantity == "complete_graph":
+            n, b = self.n, self.beta
+            return ((np.exp(b * (n - 1)) + (n - 1) * np.exp(-b)) / n, (np.exp(b * (n - 1)) - np.exp(-b)) / n)
+        raise ValueError(f"unknown analytic quantity {quantity!r}")
+
+
+# =========================================================================== signed consensus
+@implements("PM-110", engine="E3")
+class SignedConsensus(Model):
+    """Consensus on a network with antagonistic (negative) links.
+
+    Standard form (Altafini, "Consensus problems on networks with
+    antagonistic interactions", IEEE Trans. Autom. Control 58, 935 (2013),
+    https://doi.org/10.1109/tac.2012.2224251)::
+
+        dx_i/dt = -sum_j |A[i, j]| (x_i - sgn(A[i, j]) x_j)
+
+    i.e. ``dx/dt = -L x`` with the signed Laplacian ``L = diag(sum_j |A[i, j]|) - A``.
+    With non-negative weights this is the consensus form of Laplacian
+    diffusion (PM-031, ``convention="consensus"``).
+
+    On a connected undirected graph: if the graph is *structurally balanced*
+    (nodes split into two camps, positive links within and negative links
+    across), ``x(t) -> (sigma . x0 / n) sigma`` with the gauge ``sigma_i = +-1``
+    marking the camps ("bipartite consensus"); otherwise ``x(t) -> 0``.
+
+    Analytic: ``"gauge"`` - ``sigma`` (``None`` if unbalanced);
+    ``"stationary"`` - the limit above for ``x0`` (undirected, connected graphs).
+    """
+
+    capabilities = frozenset({Capability.ANALYTIC})
+
+    def __init__(self, substrate):
+        super().__init__(substrate)
+        A = substrate.adjacency()
+        absA = abs(A)
+        self.L = sparse.csr_array(sparse.diags_array(np.asarray(absA.sum(axis=1)).ravel()) - A)
+        self.params = {}
+
+    def generator(self) -> sparse.csr_array:
+        return sparse.csr_array(-self.L)
+
+    def initial_state(self, *, values) -> np.ndarray:
+        x = np.asarray(values, dtype=float)
+        if x.shape != (self.n,):
+            raise ValueError(f"values must have length {self.n}")
+        return x.copy()
+
+    def simulate(self, state0, *, times) -> Result:
+        times = np.atleast_1d(np.asarray(times, dtype=float))
+        X = E3.propagate(self.generator(), state0, times)
+        return Result(final_state=X[np.argmax(times)], times=times, states=X, meta={"params": self.params})
+
+    def _undirected_connected(self) -> sparse.csr_array:
+        A = self.substrate.adjacency()
+        if self.substrate.directed or abs(A - A.T).max() > 0:
+            raise ValueError("this result is for undirected graphs")
+        if csgraph.connected_components(A, directed=False)[0] != 1:
+            raise ValueError("this result is for connected graphs")
+        return A
+
+    def gauge(self) -> np.ndarray | None:
+        """``sigma`` with ``sigma_i sigma_j sgn(A[i, j]) > 0`` on every edge, or ``None``."""
+        A = sparse.coo_array(self._undirected_connected())
+        sigma = np.zeros(self.n)
+        sigma[0] = 1.0
+        order, pred = csgraph.breadth_first_order(abs(self.substrate.adjacency()), 0, directed=False)
+        sign = {}
+        for i, j, w in zip(A.row, A.col, A.data):
+            sign[(i, j)] = np.sign(w)
+        for v in order[1:]:
+            sigma[v] = sigma[pred[v]] * sign[(pred[v], v)]
+        ok = sigma[A.row] * sigma[A.col] * np.sign(A.data) > 0
+        return sigma if ok.all() else None
+
+    def analytic(self, quantity: str, *, x0=None):
+        if quantity == "gauge":
+            return self.gauge()
+        if quantity == "stationary":
+            if x0 is None:
+                raise ValueError("give x0")
+            x0 = np.asarray(x0, dtype=float)
+            sigma = self.gauge()
+            if sigma is None:
+                return np.zeros(self.n)
+            return (sigma @ x0 / self.n) * sigma
         raise ValueError(f"unknown analytic quantity {quantity!r}")

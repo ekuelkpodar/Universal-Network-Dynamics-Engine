@@ -7,7 +7,9 @@ Sparse linear dynamics, with no model semantics:
 * :func:`propagate` - continuous-time ``x(t) = expm(t G) x0`` via
   ``scipy.sparse.linalg.expm_multiply`` (no time-stepping error);
 * :func:`stationary_distribution` - the left fixed vector of a row-stochastic matrix;
-* :func:`spectral_radius`.
+* :func:`spectral_radius`;
+* :func:`sample_chain` - sample paths of the Markov chain whose distribution
+  :func:`iterate` propagates (many walkers at once).
 """
 
 from __future__ import annotations
@@ -155,3 +157,48 @@ def spectral_radius(M) -> float:
     if (M != M.T).nnz == 0:
         return float(np.max(np.abs(spla.eigsh(M, k=1, which="LM", return_eigenvectors=False))))
     return float(np.max(np.abs(spla.eigs(M, k=1, which="LM", return_eigenvectors=False))))
+
+
+def sample_chain(P, start, n_steps: int, rng) -> np.ndarray:
+    """Sample paths of the Markov chain with row-stochastic sparse ``P``.
+
+    ``start`` holds the walkers' initial states; returns ``(n_steps + 1, W)``
+    positions. All walkers move together each step: walker ``w`` at ``i``
+    moves to ``j`` with probability ``P[i, j]`` (inverse-CDF on the CSR row).
+    """
+    from ..core.rng import as_generator
+
+    gen = as_generator(rng)
+    P = _csr(P)
+    P.sort_indices()
+    n = P.shape[0]
+    rs = np.asarray(P.sum(axis=1)).ravel()
+    if (P.data < 0).any() or not np.allclose(rs, 1.0, atol=1e-10):
+        raise ValueError("P must be row-stochastic (non-negative, rows summing to 1)")
+    pos = np.asarray(start, dtype=np.int64).ravel().copy()
+    if pos.size and (pos.min() < 0 or pos.max() >= n):
+        raise ValueError(f"start states must lie in 0..{n - 1}")
+    if int(n_steps) != n_steps or n_steps < 0:
+        raise ValueError("n_steps must be a non-negative integer")
+    # cumulative row sums, rescaled per row so each row ends at exactly 1
+    cum = np.cumsum(P.data)
+    row_start = np.concatenate([[0.0], cum])[P.indptr[:-1]]
+    rel = (cum - np.repeat(row_start, np.diff(P.indptr))) / np.repeat(rs, np.diff(P.indptr))
+    out = np.empty((int(n_steps) + 1, pos.size), dtype=np.int64)
+    out[0] = pos
+    for t in range(1, int(n_steps) + 1):
+        lo, hi = P.indptr[pos], P.indptr[pos + 1]
+        u = gen.random(pos.size)
+        # first k in [lo, hi) with rel[k] > u, found by a vectorised binary search
+        a, b = lo.copy(), hi - 1
+        while True:
+            active = a < b
+            if not active.any():
+                break
+            mid = (a + b) // 2
+            go_right = active & (rel[mid] <= u)
+            a = np.where(go_right, mid + 1, a)
+            b = np.where(active & ~go_right, mid, b)
+        pos = P.indices[a]
+        out[t] = pos
+    return out

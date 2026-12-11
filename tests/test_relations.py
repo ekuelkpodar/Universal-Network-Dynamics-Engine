@@ -21,7 +21,8 @@ from unde.core.events import EventHistory
 from unde.core.kernels import ExponentialKernel, PowerLawKernel
 from unde.models import (
     SIR, DeGroot, FriedkinJohnsen, Hawkes, HawkesN, IndependentCascade, LaplacianDiffusion,
-    IsingGlauber, LinearThreshold, LogitResponse, NoisyVoter, QVoter, RandomWalkWithRestart, SwingEquation, Voter, WattsCascade,
+    InoperabilityIO, IsingGlauber, Leontief, LinearThreshold, LogitResponse, NoisyVoter, RandomWalk,
+    SignedConsensus, QVoter, RandomWalkWithRestart, SwingEquation, Voter, WattsCascade,
 )
 from unde.engines.e1_discrete import _inv_strength, neighbour_counts
 from unde.substrates import StaticGraph
@@ -440,3 +441,79 @@ def test_logit_response_on_coordination_game_is_glauber(registry, h):
     U = J * np.outer(s, s) + (h / k) * s[:, None]
     logit, ising = LogitResponse(g, payoffs=U, beta=1 / T), IsingGlauber(g, T=T, J=J, h=h)
     _same_hazards(logit, ising, g, False, 4)
+
+
+# ------------------------------------------------- PM-029 generalizes PM-027 (with the PM-027 model)
+def test_rwr_zero_restart_limit_is_the_random_walk_model_stationary(registry):
+    """On a strongly connected weighted digraph, RWR scores tend to
+    RandomWalk's stationary law as the restart probability r -> 0 (error O(r))."""
+    assert_relation(registry, "PM-029", "generalizes", "PM-027")
+    rng = np.random.default_rng(71)
+    while True:
+        G = nx.gnp_random_graph(12, 0.3, seed=int(rng.integers(1 << 30)), directed=True)
+        if nx.is_strongly_connected(G):
+            break
+    for u, v in G.edges:
+        G[u][v]["weight"] = rng.uniform(0.2, 3.0)
+    g = StaticGraph.from_networkx(G)
+    pi = RandomWalk(g).analytic("stationary")
+    errs = [np.abs(RandomWalkWithRestart(g, restart=r, seeds=[0]).analytic("stationary") - pi).max()
+            for r in (1e-2, 1e-3, 1e-4)]
+    assert errs[0] > errs[1] > errs[2]
+    assert 5 < errs[0] / errs[1] < 20 and 5 < errs[1] / errs[2] < 20  # first order in r
+
+
+# ------------------------------------------------- PM-031 generator of PM-027 (with the PM-027 model)
+def test_laplacian_diffusion_is_poissonised_random_walk(registry):
+    """With every out-strength equal to s, -L = s (P^T - I), so diffusion is
+    the discrete walk run for a Poisson(s t) number of steps:
+    x(t) = sum_m Pois(m; s t) (P^T)^m x0, exactly."""
+    assert_relation(registry, "PM-031", "generator of", "PM-027")
+    rng = np.random.default_rng(72)
+    G = nx.gnp_random_graph(10, 0.4, seed=72, directed=True)
+    nx.add_cycle(G, range(10))  # every node has an out-arc, so every out-strength can be s
+    s = 2.5
+    for u in G:
+        out = list(G.successors(u))
+        w = rng.uniform(0.2, 1.0, len(out))
+        for v, wv in zip(out, w * s / w.sum()):
+            G[u][v]["weight"] = wv
+    g = StaticGraph.from_networkx(G)
+    x0 = np.eye(10)[3]
+    t = 1.7
+    M = 80
+    walk = RandomWalk(g).analytic("distribution", x0=x0, t=np.arange(M))
+    pois = _stats.poisson.pmf(np.arange(M), s * t)
+    np.testing.assert_allclose(LaplacianDiffusion(g).simulate(x0, times=[t]).final_state, pois @ walk,
+                               rtol=1e-10, atol=1e-14)
+
+
+# ------------------------------------------------- PM-110 generalizes PM-031
+def test_signed_consensus_with_positive_weights_is_laplacian_consensus(registry):
+    assert_relation(registry, "PM-110", "generalizes", "PM-031")
+    rng = np.random.default_rng(73)
+    G = nx.gnp_random_graph(9, 0.4, seed=73, directed=True)
+    for u, v in G.edges:
+        G[u][v]["weight"] = rng.uniform(0.2, 2.0)
+    g = StaticGraph.from_networkx(G)
+    sc, ld = SignedConsensus(g), LaplacianDiffusion(g, convention="consensus")
+    np.testing.assert_allclose(sc.generator().toarray(), ld.generator().toarray(), atol=1e-15)
+    x0 = rng.normal(size=9)
+    t = [0.3, 1.0, 4.0]
+    np.testing.assert_allclose(sc.simulate(x0, times=t).states, ld.simulate(x0, times=t).states, rtol=1e-12)
+
+
+# ------------------------------------------------- PM-139 derived from PM-092
+def test_inoperability_is_normalised_leontief_output_loss(registry):
+    """IIM with A* = X^-1 A X and c* = X^-1 (demand loss) gives q = X^-1 (Leontief output loss)."""
+    assert_relation(registry, "PM-139", "derived from", "PM-092")
+    A = np.array([[0.10, 0.30, 0.00, 0.05], [0.20, 0.05, 0.25, 0.10],
+                  [0.00, 0.15, 0.10, 0.30], [0.25, 0.00, 0.20, 0.05]])
+    leo = Leontief.from_coefficients(A)
+    d = np.array([10.0, 5.0, 8.0, 2.0])
+    x_hat = leo.analytic("output", demand=d)
+    loss = np.array([1.5, 0.0, 0.4, 0.0])
+    iim = InoperabilityIO.from_leontief(leo, x_hat)
+    q = iim.analytic("inoperability", perturbation=loss / x_hat)
+    dx = x_hat - leo.analytic("output", demand=d - loss)
+    np.testing.assert_allclose(q, dx / x_hat, rtol=1e-12)

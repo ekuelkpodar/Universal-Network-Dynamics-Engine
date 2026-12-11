@@ -1,4 +1,5 @@
-"""PM-029 Random Walk with Restart, PM-031 Laplacian diffusion, PM-046 DeGroot."""
+"""PM-029 Random Walk with Restart, PM-031 Laplacian diffusion, PM-046 DeGroot,
+PM-169 communicability and PM-110 signed consensus."""
 
 import networkx as nx
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 from scipy import linalg, sparse
 
 from unde.core import Capability
-from unde.models import DeGroot, LaplacianDiffusion, RandomWalkWithRestart
+from unde.models import Communicability, DeGroot, LaplacianDiffusion, RandomWalkWithRestart, SignedConsensus
 from unde.substrates import StaticGraph
 
 
@@ -176,3 +177,68 @@ def test_degroot_periodic_trust_does_not_converge():
 def test_linear_models_declare_analytic():
     for cls in (RandomWalkWithRestart, LaplacianDiffusion, DeGroot):
         assert cls.supports(Capability.ANALYTIC) and not cls.supports(Capability.FIT)
+
+
+# =========================================================================== communicability
+def test_communicability_is_the_damped_walk_count():
+    g = small_weighted_digraph(seed=3)
+    beta = 0.7
+    m = Communicability(g, beta=beta)
+    A = g.adjacency().toarray()
+    series, term = np.eye(g.n_nodes), np.eye(g.n_nodes)
+    for k in range(1, 40):
+        term = term @ A * beta / k
+        series += term
+    G = m.analytic("matrix")
+    np.testing.assert_allclose(G, series, rtol=1e-12)
+    out = m.simulate(m.initial_state(nodes=[0, 4])).final_state
+    np.testing.assert_allclose(out.T, G[[0, 4]], rtol=1e-10)  # rows: walks out of each source
+
+
+def test_communicability_complete_graph_closed_form_and_symmetric_path():
+    n, beta = 7, 0.9
+    K = StaticGraph.from_networkx(nx.complete_graph(n))
+    m = Communicability(K, beta=beta)
+    G = m.analytic("matrix")
+    gpp, gpq = m.analytic("complete_graph")
+    np.testing.assert_allclose(np.diag(G), gpp, rtol=1e-12)
+    np.testing.assert_allclose(G[~np.eye(n, dtype=bool)], gpq, rtol=1e-12)
+    np.testing.assert_allclose(m.analytic("subgraph_centrality"), gpp, rtol=1e-12)
+    np.testing.assert_allclose(G, linalg.expm(beta * nx.to_numpy_array(nx.complete_graph(n))), rtol=1e-12)
+
+
+# =========================================================================== signed consensus
+def signed_ring(balanced: bool):
+    """6-cycle plus a chord; balanced = two camps {0,1,2} and {3,4,5}."""
+    camp = np.array([1, 1, 1, -1, -1, -1])
+    edges = [(i, (i + 1) % 6) for i in range(6)] + [(0, 3)]
+    A = np.zeros((6, 6))
+    rng = np.random.default_rng(4)
+    for i, j in edges:
+        w = rng.uniform(0.5, 2.0) * camp[i] * camp[j]
+        A[i, j] = A[j, i] = w
+    if not balanced:
+        A[0, 1] = A[1, 0] = -abs(A[0, 1])  # a negative link inside a camp: frustrated cycle
+    return StaticGraph(sparse.csr_array(A), directed=False), camp
+
+
+def test_signed_consensus_bipartite_limit_when_balanced():
+    g, camp = signed_ring(True)
+    m = SignedConsensus(g)
+    sigma = m.analytic("gauge")
+    assert np.array_equal(sigma, camp) or np.array_equal(sigma, -camp)
+    x0 = np.array([0.3, -1.0, 2.0, 0.5, 1.5, -0.2])
+    limit = m.analytic("stationary", x0=x0)
+    np.testing.assert_allclose(limit, (camp @ x0 / 6) * camp)
+    res = m.simulate(x0, times=[0.0, 200.0])
+    np.testing.assert_allclose(res.final_state, limit, atol=1e-9)
+    np.testing.assert_allclose(camp @ res.states[-1], camp @ x0, atol=1e-9)  # sigma . x is conserved
+
+
+def test_signed_consensus_decays_to_zero_when_unbalanced():
+    g, _ = signed_ring(False)
+    m = SignedConsensus(g)
+    assert m.analytic("gauge") is None
+    x0 = np.array([0.3, -1.0, 2.0, 0.5, 1.5, -0.2])
+    np.testing.assert_allclose(m.simulate(x0, times=200.0).final_state, 0, atol=1e-9)
+    np.testing.assert_array_equal(m.analytic("stationary", x0=x0), 0)
