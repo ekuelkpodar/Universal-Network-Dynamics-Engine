@@ -283,3 +283,46 @@ def test_stationary_distribution_detects_two_closed_classes():
     # a transient state feeding one closed class is fine
     Q = np.array([[0.2, 0.8, 0], [0, 0.5, 0.5], [0, 0.5, 0.5]])
     np.testing.assert_allclose(E3.stationary_distribution(Q), [0, 0.5, 0.5], atol=1e-12)
+
+
+def _awkward_weights_digraph(seed=0, n=12):
+    """Strongly connected digraph with weights like 0.1, 0.7, 0.3 whose
+    sums are not exact in floating point."""
+    rng = np.random.default_rng(seed)
+    while True:
+        G = nx.gnp_random_graph(n, 0.35, seed=int(rng.integers(1 << 30)), directed=True)
+        if nx.is_strongly_connected(G):
+            break
+    for u, v in G.edges:
+        G[u][v]["weight"] = float(rng.choice([0.1, 0.2, 0.3, 0.7, 1.1]))
+    return StaticGraph.from_networkx(G)
+
+
+def test_gillespie_weighted_counts_reach_exact_zero():
+    """Regression: incremental updates of weighted neighbour sums left
+    rounding residues (~1e-16) where the true sum was 0, giving spurious
+    events at t ~ 1e18 instead of absorption. Two-opinion copying rule
+    (voter-like) and SIR-like rule on awkward weights must absorb promptly."""
+    g = _awkward_weights_digraph()
+    copy = E1.TransitionRule(2, (E1.Induced(0, 1, 1, 1.0), E1.Induced(1, 0, 0, 1.0)), normalize=True)
+    sir = E1.TransitionRule(3, (E1.Induced(0, 1, 1, 0.8), E1.Spontaneous(1, 2, 1.0)))
+    for s in range(30):
+        x0 = np.random.default_rng(s).integers(0, 2, g.n_nodes)
+        run = E1.gillespie(g, copy, x0, rng=s, max_events=100_000)
+        assert run.stop_reason == "absorbing" and run.times[-1] < 1e4
+        assert run.final_state.min() == run.final_state.max()
+        run = E1.gillespie(g, sir, x0, rng=s)
+        assert run.stop_reason == "absorbing" and run.times[-1] < 1e4
+        assert (run.final_state != 1).all()
+
+
+def test_async_weighted_counts_reach_exact_zero():
+    g = _awkward_weights_digraph(1)
+    copy = E1.TransitionRule(2, (E1.Induced(0, 1, 1, 1.0), E1.Induced(1, 0, 0, 1.0)), normalize=True)
+    x0 = np.random.default_rng(0).integers(0, 2, g.n_nodes)
+    run = E1.asynchronous(g, copy.discretize(0.5), x0, rng=0, n_steps=5000)
+    final = run.final_state
+    assert final.min() == final.max()
+    C = E1.neighbour_counts(g, final, 2)
+    other = 1 - final[0]
+    assert np.all(C[:, other] == 0.0)

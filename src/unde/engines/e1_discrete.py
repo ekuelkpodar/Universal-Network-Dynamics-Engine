@@ -195,6 +195,34 @@ def neighbour_counts(sub: Substrate, x: np.ndarray, n_states: int, t: float | No
     return np.asarray(sub.adjacency_transpose(t) @ onehot)
 
 
+def _arc_counts(sub: Substrate, x: np.ndarray, n_states: int) -> np.ndarray:
+    """Integer ``N[i, k]`` = number of in-arcs of ``i`` from nodes in state ``k``."""
+    AT = sub.adjacency_transpose()
+    ones = AT.copy()
+    ones.data = np.ones_like(ones.data)
+    onehot = np.zeros((sub.n_nodes, n_states), dtype=np.int64)
+    onehot[np.arange(sub.n_nodes), x] = 1
+    return np.asarray(ones @ onehot).astype(np.int64)
+
+
+def _move(C: np.ndarray, Nc: np.ndarray, nb: np.ndarray, w: np.ndarray, a: int, b: int) -> None:
+    """Node with out-arcs to ``nb`` (weights ``w``) moves from state ``a`` to ``b``.
+
+    Incremental float updates of the weighted sums ``C`` leave rounding
+    residues (e.g. ``0.3 + 0.2 - 0.3 - 0.2 != 0``); a residue where the true
+    sum is zero would give a spurious positive rate. The integer counts
+    ``Nc`` say exactly when no in-neighbour is left in a state, and the
+    weighted sum is then reset to exactly 0. CSR indices within a row are
+    unique, so the fancy-index updates are safe.
+    """
+    C[nb, a] -= w
+    C[nb, b] += w
+    Nc[nb, a] -= 1
+    Nc[nb, b] += 1
+    empty = nb[Nc[nb, a] == 0]
+    C[empty, a] = 0.0
+
+
 def _inv_strength(sub: Substrate, normalize: bool) -> np.ndarray | None:
     if not normalize:
         return None
@@ -227,6 +255,7 @@ def gillespie(
     n = sub.n_nodes
     A = sub.adjacency()
     C = neighbour_counts(sub, x, K)
+    Nc = _arc_counts(sub, x, K)
     inv_s = _inv_strength(sub, rule.normalize)
     all_idx = np.arange(n)
     H = rule.hazards(all_idx, x, C, inv_s)
@@ -269,9 +298,7 @@ def gillespie(
         x[i] = b
         lo, hi_ = A.indptr[i], A.indptr[i + 1]
         nb, w = A.indices[lo:hi_], A.data[lo:hi_]
-        # CSR column indices within a row are unique, so fancy-index updates are safe
-        C[nb, a] -= w
-        C[nb, b] += w
+        _move(C, Nc, nb, w, a, b)
         touched = np.append(nb, i)  # duplicates (self-loop) just write the same rate twice
         r[touched] = rule.hazards(touched, x, C, inv_s).sum(axis=1)
         counts[a] -= 1
@@ -304,13 +331,14 @@ def _stepped(sub, rule, x0, rng, n_steps, dt, record_states, until_fixed_point, 
         rule = DiscretizedTransitions(rule.rule, rule.dt, _inv_strength(sub, True))
     n = sub.n_nodes
     C = neighbour_counts(sub, x, K)
+    Nc = _arc_counts(sub, x, K)
     counts = [np.bincount(x, minlength=K)]
     snaps = [x.copy()] if record_states else None
     reason = "n_steps"
     changes = 0
     for step in range(n_steps):
         x_before = x.copy()
-        x, C = sweep(sub, rule, x, C, gen)
+        x, C, Nc = sweep(sub, rule, x, C, Nc, gen)
         changes += int((x != x_before).sum())
         counts.append(np.bincount(x, minlength=K))
         if record_states:
@@ -325,18 +353,19 @@ def _stepped(sub, rule, x0, rng, n_steps, dt, record_states, until_fixed_point, 
     )
 
 
-def _sync_sweep(sub, rule, x, C, gen):
+def _sync_sweep(sub, rule, x, C, Nc, gen):
     idx = np.arange(sub.n_nodes)
     new = np.asarray(rule.update(idx, x, C, gen), dtype=np.int64)
     if new.shape != x.shape:
         raise ValueError("rule.update returned the wrong shape")
     if (new != x).any():
         x = new
-        C = neighbour_counts(sub, x, rule.n_states)
-    return x, C
+        C = neighbour_counts(sub, x, rule.n_states)  # recomputed exactly: no residues
+        Nc = _arc_counts(sub, x, rule.n_states)
+    return x, C, Nc
 
 
-def _async_sweep(sub, rule, x, C, gen):
+def _async_sweep(sub, rule, x, C, Nc, gen):
     A = sub.adjacency()
     for i in gen.permutation(sub.n_nodes):
         b = int(rule.update(np.array([i]), x, C, gen)[0])
@@ -344,9 +373,8 @@ def _async_sweep(sub, rule, x, C, gen):
         if b != a:
             x[i] = b
             lo, hi = A.indptr[i], A.indptr[i + 1]
-            C[A.indices[lo:hi], a] -= A.data[lo:hi]
-            C[A.indices[lo:hi], b] += A.data[lo:hi]
-    return x, C
+            _move(C, Nc, A.indices[lo:hi], A.data[lo:hi], a, b)
+    return x, C, Nc
 
 
 def synchronous(sub: Substrate, rule: NodeUpdateRule, x0, *, rng: RngLike, n_steps: int,
