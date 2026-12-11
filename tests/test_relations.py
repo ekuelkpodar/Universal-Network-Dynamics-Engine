@@ -21,7 +21,7 @@ from unde.core.events import EventHistory
 from unde.core.kernels import ExponentialKernel, PowerLawKernel
 from unde.models import (
     SIR, DeGroot, FriedkinJohnsen, Hawkes, HawkesN, IndependentCascade, LaplacianDiffusion,
-    LinearThreshold, NoisyVoter, QVoter, RandomWalkWithRestart, SwingEquation, Voter, WattsCascade,
+    IsingGlauber, LinearThreshold, LogitResponse, NoisyVoter, QVoter, RandomWalkWithRestart, SwingEquation, Voter, WattsCascade,
 )
 from unde.engines.e1_discrete import _inv_strength, neighbour_counts
 from unde.substrates import StaticGraph
@@ -423,3 +423,20 @@ def test_qvoter_with_q1_is_voter(registry):
     assert_relation(registry, "PM-105", "generalizes", "PM-045")
     g = _voter_test_graph()
     _same_hazards(QVoter(g, q=1, eps=0.0), Voter(g, update="node"), g, True, 2)
+
+
+# ------------------------------------------------- PM-051 related to PM-114
+@pytest.mark.parametrize("h", [0.0, 0.35])
+def test_logit_response_on_coordination_game_is_glauber(registry, h):
+    """PM-051 'related to' PM-114: with payoffs U[a, b] = J s_a s_b and
+    inverse noise beta = 1/T, the logit choice is Glauber's heat bath at h = 0.
+    A field h is a payoff bonus h s_a / deg spread over the in-neighbours on a
+    regular graph; checked with identical hazards on random states."""
+    assert_relation(registry, "PM-051", "related to", "PM-114")
+    k = 4
+    g = StaticGraph.from_networkx(nx.random_regular_graph(k, 12, seed=3))
+    J, T = 0.8, 1.3
+    s = np.array([-1.0, 1.0])
+    U = J * np.outer(s, s) + (h / k) * s[:, None]
+    logit, ising = LogitResponse(g, payoffs=U, beta=1 / T), IsingGlauber(g, T=T, J=J, h=h)
+    _same_hazards(logit, ising, g, False, 4)

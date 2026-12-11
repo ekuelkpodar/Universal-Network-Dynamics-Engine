@@ -6,9 +6,10 @@ from .cascade import IndependentCascade, LinearThreshold, WattsCascade
 from .compartmental import SEIR, SEIRS, SI, SIR, SIRS, SIS
 from .hawkes import Hawkes, HawkesN
 from .synchronization import ActiveRotators, CoupledMapLattice, Kuramoto, SwingEquation
-from .opinion import FriedkinJohnsen, NoisyVoter, QVoter, Voter
+from .games import LogitResponse
+from .opinion import FriedkinJohnsen, MajorityVote, NoisyVoter, QVoter, Voter, ZealotVoter
 from .rumour import MakiThompson
-from .spin import IsingGlauber
+from .spin import IsingGlauber, Potts
 from .spiking import LIFNetwork, PulseCoupledOscillators
 from .linear import DeGroot, LaplacianDiffusion, RandomWalkWithRestart
 
@@ -19,4 +20,5 @@ __all__ = [
     "Voter", "FriedkinJohnsen", "ActiveRotators",
     "PulseCoupledOscillators", "LIFNetwork",
     "SEIRS", "NoisyVoter", "QVoter", "MakiThompson", "IsingGlauber",
+    "ZealotVoter", "MajorityVote", "Potts", "LogitResponse",
 ]

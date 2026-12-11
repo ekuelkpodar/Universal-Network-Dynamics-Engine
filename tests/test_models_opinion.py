@@ -1,4 +1,5 @@
-"""PM-045 voter, PM-109 noisy voter, PM-105 q-voter and PM-047 Friedkin-Johnsen."""
+"""PM-045 voter, PM-109 noisy voter, PM-105 q-voter, PM-174 zealot voter,
+PM-108 majority vote and PM-047 Friedkin-Johnsen."""
 
 import networkx as nx
 import numpy as np
@@ -7,7 +8,7 @@ from scipy import sparse
 
 from unde.core import spawn
 from unde.engines.e1_discrete import sample_counts, time_average_counts
-from unde.models import FriedkinJohnsen, NoisyVoter, QVoter, Voter
+from unde.models import FriedkinJohnsen, MajorityVote, NoisyVoter, QVoter, Voter, ZealotVoter
 from unde.substrates import StaticGraph
 
 
@@ -269,3 +270,95 @@ def test_qvoter_sequential_without_noise_reaches_consensus():
     assert res.final_state.min() == res.final_state.max()
     with pytest.raises(ValueError):
         QVoter(g, q=0, eps=0.1)
+
+
+# =========================================================================== zealot voter
+@pytest.mark.parametrize("update", ["node", "link"])
+def test_zealot_voter_mean_trajectory_is_exact(update):
+    """E[x(t)] from E3 matches simulation at every free node (weighted digraph)."""
+    rng = np.random.default_rng(51)
+    G = nx.gnp_random_graph(12, 0.35, seed=51, directed=True)
+    for u, v in G.edges:
+        G[u][v]["weight"] = rng.uniform(0.3, 2.0)
+    g = StaticGraph.from_networkx(G)
+    m = ZealotVoter(g, zealots0=[0], zealots1=[1, 2], update=update)
+    x0 = m.initial_state(ones=[5, 6, 7])
+    t = np.array([0.4, 1.5, 4.0])
+    R = 3000
+    sims = np.array([m.opinions(m.simulate(x0, rng=gen, t_max=4.5, t_eval=t).states) for gen in spawn(52, R)])
+    expect = m.analytic("mean_trajectory", x0=x0, t=t)
+    se = sims.std(axis=0, ddof=1) / np.sqrt(R)
+    assert np.all(np.abs(sims.mean(axis=0) - expect) < 4.5 * se + 1e-9)
+    # long-time limit = the stationary harmonic means
+    np.testing.assert_allclose(m.analytic("mean_trajectory", x0=x0, t=500.0)[0], m.analytic("mean_opinion"),
+                               atol=1e-8)
+
+
+def test_zealot_voter_mean_opinion_is_harmonic():
+    """On a path with a 0-zealot at one end and a 1-zealot at the other,
+    E[x_i] is linear in i; a single zealot type wins everything."""
+    g = StaticGraph.from_networkx(nx.path_graph(6))
+    m = ZealotVoter(g, zealots0=[0], zealots1=[5])
+    np.testing.assert_allclose(m.analytic("mean_opinion"), np.arange(6) / 5)
+    one = ZealotVoter(g, zealots1=[2])
+    np.testing.assert_allclose(one.analytic("mean_opinion"), 1.0)
+    res = one.simulate(one.initial_state(ones=[]), rng=3)
+    assert res.meta["stop_reason"] == "absorbing" and res["opinion1"][-1] == 6
+    with pytest.raises(ValueError):
+        ZealotVoter(g, zealots0=[1], zealots1=[1])
+    with pytest.raises(ValueError):  # zealots must sit in their own states
+        m.simulate(np.zeros(6, dtype=int), rng=1)
+
+
+@pytest.mark.slow
+def test_zealot_voter_complete_graph_stationary_law():
+    N, Z0, Z1 = 14, 2, 3
+    m = ZealotVoter(complete(N), zealots0=range(Z0), zealots1=range(Z0, Z0 + Z1))
+    p = m.analytic("complete_graph_stationary")
+    F = N - Z0 - Z1
+    assert np.isclose(p @ np.arange(F + 1) / F, Z1 / (Z0 + Z1))  # mean = harmonic value
+    hs = []
+    for g in spawn(53, 10):
+        res = m.simulate(m.initial_state(ones=[]), rng=g, t_max=3000.0)
+        hs.append(time_average_counts(res.times, res["free1"], 50.0, 3000.0, F + 1))
+    hs = np.array(hs)
+    assert np.all(np.abs(hs.mean(axis=0) - p) < 5 * hs.std(axis=0, ddof=1) / np.sqrt(10) + 2e-3)
+
+
+# =========================================================================== majority vote
+def test_majority_vote_flip_probabilities():
+    g = StaticGraph.from_edges(4, [(1, 0), (2, 0), (3, 0)], directed=True)
+    from unde.engines.e1_discrete import neighbour_counts
+    rule = MajorityVote(g, q=0.1).rule()
+    for x, p in (([0, 1, 1, 0], 0.9), ([0, 1, 0, 0], 0.1), ([1, 1, 1, 0], 0.1), ([1, 1, 0, 0], 0.9)):
+        x = np.array(x)
+        assert np.isclose(rule.hazards(np.array([0]), x, neighbour_counts(g, x, 2), None).sum(), p)
+    tie = StaticGraph.from_edges(3, [(1, 0), (2, 0)], directed=True)
+    x = np.array([0, 1, 0])
+    assert rule.hazards(np.array([0, 1]), x, neighbour_counts(tie, x, 2), None).sum(axis=1).tolist() == [0.5, 0.5]
+
+
+@pytest.mark.slow
+def test_majority_vote_complete_graph_stationary_law():
+    N = 11
+    m = MajorityVote(complete(N), q=0.2)
+    p = m.analytic("complete_graph_stationary")
+    est, se = stationary_histogram(m, N, 50.0, 3000.0, 54)
+    assert np.all(np.abs(est - p) < 5 * se + 2e-3)
+
+
+def test_majority_vote_large_complete_graph_orders_at_mean_field_value():
+    q, N = 0.15, 2000
+    m = MajorityVote(complete(N), q=q)
+    p = m.analytic("complete_graph_stationary")
+    mode = np.argmax(p[N // 2:]) + N // 2
+    assert abs(2 * mode / N - 1 - m.analytic("mean_field_order")) < 0.01
+    assert MajorityVote(complete(5), q=0.6).analytic("mean_field_order") == 0.0
+
+
+def test_majority_vote_sequential_without_noise_freezes():
+    g = StaticGraph.from_networkx(nx.random_regular_graph(3, 40, seed=2))
+    m = MajorityVote(g, q=0.0)
+    res = m.simulate(m.initial_state(fraction=0.5, rng=1), rng=2, n_steps=200)
+    assert res.meta["method"] == "sequential"
+    assert np.all(res["opinion0"] + res["opinion1"] == 40)

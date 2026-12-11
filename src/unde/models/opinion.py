@@ -1,5 +1,6 @@
-"""Opinion dynamics: the voter (PM-045), noisy voter (PM-109) and q-voter
-(PM-105) models on engine E1, and the Friedkin-Johnsen model (PM-047) on engine E3."""
+"""Opinion dynamics: the voter (PM-045), noisy voter (PM-109), q-voter
+(PM-105), zealot voter (PM-174) and majority-vote (PM-108) models on engine
+E1, and the Friedkin-Johnsen model (PM-047) on engine E3."""
 
 from __future__ import annotations
 
@@ -260,6 +261,178 @@ class QVoter(_MarkovEpidemic):
             r = lambda f: self._flip(f, 1 - f)  # noqa: E731
             up, down = _complete_graph_birth_death(self.n, r, r, np.arange(1, self.n))
             return E1.birth_death_exit_probability(up, down)
+        raise ValueError(f"unknown analytic quantity {quantity!r}")
+
+
+# =========================================================================== zealots
+@implements("PM-174", engine="E1")
+class ZealotVoter(_MarkovEpidemic):
+    """Voter model with zealots: nodes that never change opinion.
+
+    Standard form (Mobilia, "Does a single zealot affect an infinite group of
+    voters?", Phys. Rev. Lett. 91, 028701 (2003),
+    https://doi.org/10.1103/physrevlett.91.028701; zealots of both opinions as
+    in Mobilia, Petersen & Redner 2007). Free nodes follow the voter model
+    (PM-045, ``update="node"`` or ``"link"``), copying any in-neighbour,
+    zealots included. Zealots keep their opinion forever.
+
+    E1 states: free 0 = 0, free 1 = 1, zealot 0 = 2, zealot 1 = 3. The
+    trajectory has the free counts (``free0``, ``free1``), the zealot counts,
+    and the total per opinion (``opinion0``, ``opinion1``).
+
+    Analytic (exact, since expected opinions evolve linearly):
+
+    * ``"mean_opinion"`` - stationary ``E[x_i]``: zealots fixed and every free
+      node the weighted average of its in-neighbours (``x = P x``), solved on
+      E3. Every free node must listen, directly or not, to some zealot.
+    * ``"mean_trajectory"`` - ``E[x(t)]`` from ``x0``: ``dE[x_i]/dt =
+      sum_j B[i, j](E[x_j] - E[x_i])`` on free nodes (``B = A^T``, row-normalised
+      for node update), propagated on E3.
+    * ``"complete_graph_stationary"`` - exact stationary law of the number of
+      free nodes holding 1 on the unweighted complete graph, node update, with
+      at least one zealot of each opinion (birth-death chain).
+    """
+
+    compartments = ("free0", "free1", "zealot0", "zealot1")
+    capabilities = frozenset({Capability.ANALYTIC})
+
+    def __init__(self, substrate, *, zealots0=(), zealots1=(), update: str = "node"):
+        super().__init__(substrate)
+        self._check_weights()
+        if update not in ("node", "link"):
+            raise ValueError("update must be 'node' or 'link'")
+        z0, z1 = self._mask(zealots0), self._mask(zealots1)
+        if (z0 & z1).any():
+            raise ValueError("a node cannot be a zealot of both opinions")
+        self.z0, self.z1, self.update = z0, z1, update
+        self.params = {"update": update, "n_zealots0": int(z0.sum()), "n_zealots1": int(z1.sum())}
+
+    def _mask(self, nodes) -> np.ndarray:
+        a = np.asarray(nodes)
+        return seed_mask(self.n, seeds=a if a.dtype == bool else a.astype(np.int64))
+
+    def rule(self) -> E1.TransitionRule:
+        return E1.TransitionRule(4, (E1.Induced(0, 1, 1, 1.0), E1.Induced(0, 1, 3, 1.0),
+                                     E1.Induced(1, 0, 0, 1.0), E1.Induced(1, 0, 2, 1.0)),
+                                 normalize=self.update == "node")
+
+    def initial_state(self, *, ones=None, count: int | None = None, fraction: float | None = None,
+                      rng: RngLike | None = None) -> np.ndarray:
+        """Free nodes: opinion 1 at ``ones``, a random ``count`` or ``fraction``
+        of all nodes (zealots are then overwritten), 0 elsewhere; zealots as given."""
+        x = seed_mask(self.n, seeds=ones, count=count, fraction=fraction, rng=rng).astype(np.int64)
+        x[self.z0], x[self.z1] = 2, 3
+        return x
+
+    def opinions(self, state) -> np.ndarray:
+        """0/1 opinions of an E1 state (zealot states mapped to their opinion)."""
+        return np.asarray(state) % 2
+
+    def simulate(self, state0, **run):
+        x = np.asarray(state0)
+        if not (np.array_equal(x == 2, self.z0) and np.array_equal(x == 3, self.z1)):
+            raise ValueError("state0 must put the zealots (and only them) in states 2 and 3")
+        res = super().simulate(state0, **run)
+        res.trajectory["opinion0"] = res["free0"] + res["zealot0"]
+        res.trajectory["opinion1"] = res["free1"] + res["zealot1"]
+        return res
+
+    def _can_absorb(self) -> bool:
+        return not (self.z0.any() and self.z1.any())
+
+    def _listening(self, normalize: bool):
+        B = sparse.csr_array(self.substrate.adjacency_transpose())  # B[i, j] = A[j, i]
+        if normalize:
+            B, _ = row_normalize(B)
+        zealot = self.z0 | self.z1
+        keep = sparse.diags_array((~zealot).astype(float))
+        return sparse.csr_array(keep @ B), zealot
+
+    def analytic(self, quantity: str, *, x0=None, t=None):
+        if quantity == "mean_opinion":
+            M, zealot = self._listening(True)  # sum_j B_ij (x_j - x_i) = 0 for either update
+            if not zealot.any():
+                raise ValueError("mean_opinion needs at least one zealot")
+            return E3.solve(M, self.z1.astype(float))
+        if quantity == "mean_trajectory":
+            if x0 is None or t is None:
+                raise ValueError("mean_trajectory needs x0 and t")
+            B, _ = self._listening(self.update == "node")
+            G = B - sparse.diags_array(np.asarray(B.sum(axis=1)).ravel())
+            return E3.propagate(G, self.opinions(x0).astype(float), np.atleast_1d(t))
+        if quantity == "complete_graph_stationary":
+            Z0, Z1 = int(self.z0.sum()), int(self.z1.sum())
+            if self.update != "node" or Z0 == 0 or Z1 == 0:
+                raise ValueError("the closed form is for node update with zealots of both opinions")
+            N = self.n
+            F = N - Z0 - Z1
+            k = np.arange(F)  # free ones k -> k + 1
+            up = (F - k) * (k + Z1) / (N - 1)
+            down = (k + 1) * (F - k - 1 + Z0) / (N - 1)  # k + 1 -> k
+            return E1.birth_death_stationary(up, down)
+        raise ValueError(f"unknown analytic quantity {quantity!r}")
+
+
+# =========================================================================== majority vote
+@implements("PM-108", engine="E1")
+class MajorityVote(_MarkovEpidemic):
+    """Majority-vote model with noise.
+
+    Standard form (de Oliveira, "Isotropic majority-vote model on a square
+    lattice", J. Stat. Phys. 66, 273 (1992), https://doi.org/10.1007/bf01060069):
+    an updated node adopts the opinion held by the (weighted) majority of its
+    in-neighbours with probability ``1 - q`` and the minority opinion with
+    probability ``q``; on a tie it picks either with probability 1/2. So it
+    flips with probability ``1 - q`` if the majority disagrees with it, ``q``
+    if it agrees, 1/2 on a tie (including nodes with no in-neighbours).
+
+    The workbook gives discrete time: the default ``method="sequential"`` is
+    random-sequential Monte Carlo. ``method="gillespie"`` updates each node at rate 1.
+
+    Analytic:
+
+    * ``"complete_graph_stationary"`` - exact stationary law of the number of
+      ones on the unweighted complete graph (continuous time; ``q > 0``).
+    * ``"mean_field_order"`` - ``|m| = 1 - 2q`` (for ``q < 1/2``), the
+      large-``N`` complete-graph magnetisation, from
+      ``dx/dt = (1 - q) - x`` for ``x > 1/2``.
+    """
+
+    compartments = ("opinion0", "opinion1")
+    capabilities = frozenset({Capability.ANALYTIC})
+    default_method = "sequential"
+
+    def __init__(self, substrate, *, q: float):
+        super().__init__(substrate)
+        self._check_weights()
+        if not (0 <= q <= 1):
+            raise ValueError("q must lie in [0, 1]")
+        self.q = float(q)
+        self.params = {"q": self.q}
+
+    def _flip(self, other: np.ndarray, own: np.ndarray) -> np.ndarray:
+        d = other - own
+        tie = np.abs(d) <= 1e-12 * np.maximum(1.0, other + own)
+        return np.where(tie, 0.5, np.where(d > 0, 1 - self.q, self.q))
+
+    def rule(self) -> E1.TransitionRule:
+        f = self._flip
+        return E1.TransitionRule(2, (E1.Dependent(0, 1, lambda c: f(c[:, 1], c[:, 0])),
+                                     E1.Dependent(1, 0, lambda c: f(c[:, 0], c[:, 1]))))
+
+    initial_state = Voter.initial_state
+
+    def _can_absorb(self) -> bool:
+        return self.q == 0
+
+    def analytic(self, quantity: str):
+        if quantity == "complete_graph_stationary":
+            if self.q == 0:
+                raise ValueError("q = 0 has absorbing consensus states")
+            r = lambda f: self._flip(f, 1 - f)  # noqa: E731
+            return _complete_graph_binary_stationary(self.n, r, r)
+        if quantity == "mean_field_order":
+            return max(0.0, 1.0 - 2.0 * self.q)
         raise ValueError(f"unknown analytic quantity {quantity!r}")
 
 

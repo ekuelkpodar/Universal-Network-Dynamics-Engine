@@ -69,6 +69,10 @@ Passing `None` raises an error, so every run can be reproduced.
 | PM-046 | DeGroot | E3 | DeGroot 1974 (10.1080/01621459.1974.10480137) | analytic: influence vector, consensus |
 | PM-051 | Ising / Glauber dynamics | E1 | Glauber 1963 (10.1063/1.1703954); continuous time or heat-bath sweeps, signed couplings | analytic: energy, exact Boltzmann law (N ≤ 20), Glauber's exact ring magnetisation |
 | PM-047 | Friedkin–Johnsen | E3 | Friedkin–Johnsen 1990 (10.1080/0022250x.1990.9990069) | analytic: equilibrium |
+| PM-108 | Majority-vote with noise | E1 (sequential MC by default) | de Oliveira 1992 (10.1007/bf01060069); weighted majority, ties 1/2 | analytic: exact complete-graph stationary law, mean-field order `1 − 2q` |
+| PM-114 | Logit response | E1 (sequential by default) | Blume 1993 (10.1006/game.1993.1023); any n×n payoff matrix, β = ∞ is best response | analytic: potential of the game, exact Gibbs stationary law |
+| PM-174 | Zealot voter | E1 | Mobilia 2003 (10.1103/physrevlett.91.028701); zealots of either opinion, node or link update | analytic: exact stationary and time-dependent mean opinions (E3), exact complete-graph stationary law |
+| PM-177 | Potts | E1 | Wu 1982 (10.1103/revmodphys.54.235); heat bath, continuous time or sweeps | analytic: energy, exact Boltzmann law |
 | PM-105 | q-voter (with noise) | E1 (sequential MC by default) | Castellano, Muñoz, Pastor-Satorras 2009 (10.1103/physreve.80.041129); neighbours drawn with repetition | analytic: mean-field drift, critical noise `(q-1)/(2^q-2)`, exact complete-graph exit probability |
 | PM-109 | Noisy voter | E1 | Kirman 1993 (10.2307/2118498); workbook cites arXiv:2507.11521 | analytic: exact relaxation of `π·x`, exact complete-graph stationary law |
 | PM-058 | Kuramoto | E4 | Kuramoto 1975 (10.1007/BFb0013365), phase lag from Sakaguchi–Kuramoto 1986; workbook cites the Acebrón et al. 2005 review | analytic: critical coupling, steady r from the self-consistency equation |
@@ -100,6 +104,10 @@ Each model is tested against a known result, not only for running without error:
 - **Maki–Thompson:** the λ = α mean field gives Sudbury's 0.2032. Complete-graph final sizes match the mean field for λ/α = 1 and 2; that test rejects a 10% error in λ/α. Only the initiating spreader stifles.
 - **Ising/Glauber:** rates are `1/(1+e^{2sH/T})`, and `T = 0` is the step rule. In both continuous time and heat-bath sweeps, the stationary law on a frustrated 5-node graph with field equals the exact Boltzmann law: per configuration, and in mean energy and magnetisation; in continuous time, mean energy rejects a 10% error in T. On a ring, magnetisation decays as Glauber's exact `m0·e^{-(1-tanh 2J/T)t}`.
 - **Noisy voter:** `E[π·x(t)]` relaxes exactly as `1/2 + (π·x0 − 1/2)e^{-2at}` (node and link update). The complete-graph stationary law matches the exact birth–death law.
+- **Zealot voter:** in both update rules, mean opinions at every node of a weighted digraph match the exact E3 propagation, and they converge to the harmonic stationary means (linear along a path). The complete-graph stationary law is exact, and its mean is `Z1/(Z0+Z1)`.
+- **Majority vote:** flip probabilities are `1−q`, `q` and `1/2`. The complete-graph stationary law is exact and rejects a 10% error in q; the large-N mode sits at `|m| = 1 − 2q`.
+- **Potts:** the stationary law on a weighted graph with a triangle is Boltzmann, in both continuous time and sweeps; mean energy rejects a 10% error in T. q = 2 equals Ising with coupling J/2 (hazards and law), and T = 0 picks uniformly among the most common neighbour states.
+- **Logit response:** choice probabilities are the logit of payoffs, and the potential decomposition holds (rock–paper–scissors is rejected). Stationary laws for a 2×2 and a 3×3 potential game equal Blume's Gibbs law; the 2×2 check rejects a 10% error in β.
 - **q-voter:** flip probability `f^q + ε(1 − f^q − g^q)`. Complete-graph exit probabilities are exact, and so is `k/N` at q = 1. The mean field changes stability at `ε_c`.
 - **SIS/SIR:** mean prevalence on a complete graph converges to the mean-field ODE as N grows. SIR's final size matches the Kermack–McKendrick equation within sampling error, and the seed's escape probability is exact.
 - **IC:** with p=1 it activates exactly the reachable set; with p=0, only the seeds.
@@ -143,13 +151,16 @@ Each model is tested against a known result, not only for running without error:
 - HawkesN = SIR averaged over recoveries, with matching final sizes and mean-field trajectories against PM-003
 - swing equation → Kuramoto as inertia → 0 (first-order convergence)
 - noisy voter with zero noise = voter (identical hazards and seeded paths); q-voter with q = 1, ε = 0 = node-update voter
+- logit response on the coordination game `U = J s_a s_b` (plus a field, on a regular graph) = Glauber dynamics (identical hazards)
 
 ## Not built yet (deliberately)
 
 - Engines E6–E13: branching, load redistribution, flow optimisation, queueing, structural, fixed-point clearing, agent simulation and network equation solvers.
 - The other E5 models (marked, spatiotemporal, nonlinear Hawkes, ETAS, and so on). PM-121 Izhikevich is filed under E5 but has no closed-form time to threshold, so it does not fit `event_queue` as is. Inhibitory same-instant cascades are processed in firing order, so their outcome can depend on that order.
 - E4: delays, and the other 49 E4 models. PM-112 (stochastic) needs temporal/adaptive substrates.
-- The other 205 registry models, including the remaining wave-1 models on E1/E2/E3 (SIHR rumour, majority-vote, Sznajd, zealot voter, Potts, logit response, and so on).
+- The other 201 registry models, including the remaining wave-1 models on E1/E2/E3 (Axelrod, Hopfield, Kinouchi–Copelli, forest fire, elementary CA, and so on).
+- PM-106 Sznajd and PM-107 majority rule: an agreeing pair or a group changes several nodes at once, which E1 can't express (like Daley–Kendall).
+- PM-009 SIHR rumour: the exact transitions of Zhao et al. 2012 (ignorant-to-stifler route, hibernator rates) still need checking against the paper.
 - PM-007 Daley–Kendall: a spreader pair stifles both members at once, a pair transition that E1's one-node-at-a-time transitions can't express.
 - Temporal, multilayer, higher-order and adaptive substrates. The interface allows for them (time-parameterised accessors and per-model `substrate_kinds`), but none is implemented.
 - The `intervene` capability (no model declares it yet). `fit` exists for PM-094 and PM-146 only.
